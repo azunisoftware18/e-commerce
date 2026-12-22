@@ -43,6 +43,7 @@ export default function ProductCard({
   description,
   size,
   price,
+  mrp,
   stock,
   status,
   className = "",
@@ -66,6 +67,9 @@ export default function ProductCard({
   const cartItems = cart?.items || [];
   const cartItem = cartItems.find((item) => item.productId === id);
   const isOutOfStock = status === "Out_of_Stock" || stock === 0;
+  const numericPrice = Number(price || 0);
+  const numericMrp =
+    mrp == null || mrp === "" ? numericPrice : Number(mrp);
 
   const wishlistItems = wishlist?.items || [];
   const isWishlisted = wishlistItems.some(
@@ -256,8 +260,13 @@ export default function ProductCard({
                 <span
                   className={`${poppins.className} text-[18px] md:text-[20px] font-semibold text-[#141516] leading-none tracking-[0.6px] transition-transform duration-300 md:group-hover:translate-x-0.5`}
                 >
-                  Rs.{Number(price || 0).toLocaleString("en-IN")}
+                  Rs.{numericPrice.toLocaleString("en-IN")}
                 </span>
+                {numericMrp > numericPrice && (
+                  <span className="text-[11px] md:text-xs text-slate-400 line-through leading-none">
+                    M.R.P. Rs.{numericMrp.toLocaleString("en-IN")}
+                  </span>
+                )}
               </div>
             </div>
           </div>

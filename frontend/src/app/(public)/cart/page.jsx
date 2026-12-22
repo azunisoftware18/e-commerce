@@ -28,7 +28,7 @@ import Link from 'next/link';
 
 import Button from '@/components/ui/Button';
 import { useCreateOrder } from '@/lib/mutations/useOrders';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useSelector } from 'react-redux';
 import { openLogin } from '@/store/slices/authSlice';
 import ConfirmationDialog from '@/components/common/ConfirmationDialog';
@@ -54,6 +54,7 @@ import { useCart } from '@/lib/queries/useCart';
 import { useWishlist } from '@/lib/queries/useWishlist';
 import YouMightAlsoLike from '@/components/common/YouMightAlsoLike';
 import { useRewardBalance } from '@/lib/queries/useRewards';
+import { useDeliveryPincode } from '@/lib/queries/useDeliveryPincode';
 
 const fadeInUp = {
 	initial: { opacity: 0, y: 20 },
@@ -70,6 +71,7 @@ const staggerContainer = {
 };
 
 export default function CartPage() {
+	const searchParams = useSearchParams();
 	const { data: cart, isLoading: isCartLoading } = useCart();
 	const { data: wishlist, isLoading: isWishlistLoading } = useWishlist();
 	const updateCart = useUpdateCart();
@@ -95,6 +97,9 @@ export default function CartPage() {
 
 	const [coupon, setCoupon] = useState('');
 	const [paymentMethod, setPaymentMethod] = useState('');
+	const pincode = String(selectedAddress?.pinCode ?? '').trim();
+	const { data: serviceability, isFetching: isCheckingPincode, error: pincodeError, refetch } =
+		useDeliveryPincode(pincode);
 	const [isHydrated, setIsHydrated] = useState(false);
 	const [showSuccessDialog, setShowSuccessDialog] = useState(false);
 const [createdOrderId, setCreatedOrderId] = useState(null);
@@ -116,6 +121,16 @@ const [paymentDialog, setPaymentDialog] = useState({
 	const [activeTab, setActiveTab] = useState('cart');
 	const [useReward, setUseReward] = useState(false);
 	const [rewardDiscount, setRewardDiscount] = useState(0);
+	const selectedTab = searchParams.get('tab');
+
+	useEffect(() => {
+		setActiveTab(selectedTab === 'wishlist' ? 'wishlist' : 'cart');
+	}, [selectedTab]);
+
+	useEffect(() => {
+		setErrorMsg('');
+		setPaymentMethod('');
+	}, [selectedAddressId, selectedAddress?.pinCode]);
 
 	// Extract items from API response
 	const cartItems = cart?.items || [];
@@ -324,6 +339,13 @@ const [paymentDialog, setPaymentDialog] = useState({
 		setRewardDiscount(usablePoints / 10);
 	}, [useReward, availableRewardPoints, maxRewardPoints]);
 
+	const availablePaymentMethods = serviceability?.available
+		? [
+				...(serviceability.prepaid ? ['ONLINE'] : []),
+				...(serviceability.cod ? ['COD'] : []),
+			]
+		: [];
+
 	if (!isHydrated || isCartLoading)
 		return (
 			<div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
@@ -336,6 +358,7 @@ const [paymentDialog, setPaymentDialog] = useState({
 		);
 
 	if (
+		activeTab === 'cart' &&
 		cartItems.length === 0 &&
 		wishlistItems.length === 0 &&
 		!showSuccessDialog
@@ -371,9 +394,15 @@ const [paymentDialog, setPaymentDialog] = useState({
 		}
 	};
 
+
+
 	const handlePlaceOrder = () => {
 		if (!isAuthenticated) {
 			dispatch(openLogin());
+			return;
+		}
+		if (!serviceability?.available) {
+			setErrorMsg('Delivery must be available at your selected address.');
 			return;
 		}
 		if (!selectedAddress && !paymentMethod) {
@@ -386,6 +415,10 @@ const [paymentDialog, setPaymentDialog] = useState({
 		}
 		if (!paymentMethod) {
 			setErrorMsg('Please select a payment method');
+			return;
+		}
+		if (!availablePaymentMethods.includes(paymentMethod)) {
+			setErrorMsg('The selected payment method is not available for this pincode.');
 			return;
 		}
 		setErrorMsg('');
@@ -410,7 +443,7 @@ const [paymentDialog, setPaymentDialog] = useState({
 				address: selectedAddress.address,
 				state: selectedAddress.state,
 				city: selectedAddress.city,
-				pinCode: selectedAddress?.pinCode ?? '',
+				pinCode: pincode,
 			},
 		};
 
@@ -422,7 +455,11 @@ const [paymentDialog, setPaymentDialog] = useState({
 					setShowSuccessDialog(true);
 					clearCart.mutate();
 				},
-				onError: () => alert('Order failed'),
+				onError: (error) => {
+					setErrorMsg(
+						error?.response?.data?.message || 'Order failed. Please try again.',
+					);
+				},
 			});
 			return;
 		}
@@ -542,24 +579,6 @@ const [paymentDialog, setPaymentDialog] = useState({
 										<ShoppingBag size={14} />
 										<span className="hidden sm:inline">Cart</span> (
 										{cartItems.length})
-									</motion.button>
-								)}
-								{wishlistItems.length > 0 && (
-									<motion.button
-										whileHover={{ scale: 1.05 }}
-										whileTap={{ scale: 0.95 }}
-										onClick={() => setActiveTab('wishlist')}
-										className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
-											activeTab === 'wishlist'
-												? 'bg-pink-500 text-white'
-												: 'bg-pink-50 text-pink-600 border border-pink-200 hover:bg-pink-100'
-										}`}>
-										<Heart
-											size={14}
-											className={activeTab === 'wishlist' ? 'fill-current' : ''}
-										/>
-										<span className="hidden sm:inline">Wishlist</span> (
-										{wishlistItems.length})
 									</motion.button>
 								)}
 							</div>
@@ -825,6 +844,30 @@ const [paymentDialog, setPaymentDialog] = useState({
 																		{selectedAddress.state} -{' '}
 																		{selectedAddress.pinCode}
 																	</p>
+																	<div className="mt-3 space-y-2">
+																		{isCheckingPincode && <span role="status" className="text-xs">Checking delivery...</span>}
+																		{!/^\d{6}$/.test(pincode) && (
+																			<p role="alert" className="text-xs text-rose-600">Please update the PIN code in your shipping address.</p>
+																		)}
+																		{serviceability && (
+																			<p
+																				role="status"
+																				className={`text-xs font-semibold ${
+																					serviceability.available
+																						? 'text-emerald-700'
+																						: 'text-rose-600'
+																				}`}>
+																				{serviceability.message}
+																			</p>
+																		)}
+																		{pincodeError && (
+																			<p
+																				role="alert"
+																				className="text-xs font-semibold text-rose-600">
+																			{pincodeError.message} <button type="button" className="underline" onClick={() => refetch()}>Retry</button>
+																			</p>
+																		)}
+																	</div>
 																</div>
 															) : (
 																'Select an address to proceed'
@@ -837,7 +880,7 @@ const [paymentDialog, setPaymentDialog] = useState({
 																<CreditCard size={16} /> Payment
 															</h3>
 															<div className="flex gap-2 sm:gap-3">
-																{['ONLINE', 'COD'].map((method) => (
+																{availablePaymentMethods.map((method) => (
 																	<motion.button
 																		key={method}
 																		whileHover={{ scale: 1.02 }}
@@ -852,6 +895,11 @@ const [paymentDialog, setPaymentDialog] = useState({
 																	</motion.button>
 																))}
 															</div>
+															{!serviceability?.available && (
+																<p className="mt-2 text-xs text-slate-500">
+																			Payment options appear after delivery is verified.
+																</p>
+															)}
 														</div>
 													</motion.div>
 												</div>
@@ -1087,7 +1135,12 @@ const [paymentDialog, setPaymentDialog] = useState({
 											whileTap={{ scale: 0.995 }}>
 											{isAuthenticated ? (
 												<Button
-													disabled={isPending}
+													disabled={
+														isPending ||
+														isCheckingPincode ||
+														!serviceability?.available ||
+														!availablePaymentMethods.includes(paymentMethod)
+													}
 													onClick={handlePlaceOrder}
 													className="w-full py-3 sm:py-4 bg-[#2A4150] hover:bg-[#1E303C] text-white text-sm sm:text-base font-black uppercase tracking-widest rounded-xl transition shadow-lg shadow-[#2A4150]/10 flex items-center justify-center gap-2"
 													text={isPending ? 'Processing...' : 'Place Order'}

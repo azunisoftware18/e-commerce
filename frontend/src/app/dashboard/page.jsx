@@ -4,6 +4,7 @@ import React, { useMemo } from "react";
 import { useOrders } from "@/lib/queries/useOrders";
 import { IndianRupee, ShoppingBag, TrendingUp, Loader2 } from "lucide-react";
 import StatCard from "@/components/common/StatCard";
+import Link from "next/link";
 import {
   BarChart,
   Bar,
@@ -30,7 +31,13 @@ const CustomTooltip = ({ active, payload, label }) => {
 };
 
 export default function Dashboard() {
-  const { data: orders = [], isLoading } = useOrders();
+  const {
+    data: orders = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useOrders();
 
   // 1. Calculations for Stat Cards
   const totalOrders = orders.length;
@@ -93,6 +100,44 @@ export default function Dashboard() {
       <div className="flex flex-col items-center justify-center min-h-[80vh] gap-3">
         <Loader2 className="w-10 h-10 animate-spin text-blue-600" />
         <p className="text-slate-500 font-medium animate-pulse">Loading Analytics...</p>
+      </div>
+    );
+  }
+
+  if (isError) {
+    const needsSignIn =
+      error?.response?.status === 401 || error?.response?.status === 403;
+
+    return (
+      <div className="flex min-h-[80vh] items-center justify-center p-6">
+        <div
+          role="alert"
+          className="max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm"
+        >
+          <h1 className="text-xl font-bold text-[#2A4150]">
+            Dashboard data could not be loaded
+          </h1>
+          <p className="mt-2 text-sm text-slate-500">
+            {needsSignIn
+              ? "Your admin session may have expired. Sign in again to view dashboard data."
+              : error?.message || "Please check your connection and try again."}
+          </p>
+          {needsSignIn ? (
+            <Link
+              href="/login"
+              className="mt-5 inline-flex rounded-lg bg-[#2A4150] px-5 py-2.5 text-sm font-semibold text-white"
+            >
+              Sign in again
+            </Link>
+          ) : (
+            <button
+              onClick={() => refetch()}
+              className="mt-5 rounded-lg bg-[#2A4150] px-5 py-2.5 text-sm font-semibold text-white"
+            >
+              Try again
+            </button>
+          )}
+        </div>
       </div>
     );
   }

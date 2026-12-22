@@ -23,9 +23,6 @@ export default function Ledger() {
     // The backend field is named "payment".
     status: order.payment || order.status || "Pending",
 
-    // 🔥 ADD THESE (main fix)
-    razorpayPaymentId: order.razorpayPaymentId || null,
-    razorpayOrderId: order.razorpayOrderId || null,
     paymentMode: order.paymentMode || null,
   }));
 }, [orders]);

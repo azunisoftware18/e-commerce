@@ -65,6 +65,11 @@ export default function CategoryPage({ params }) {
       return matchesSearch;
     }
 
+    // ALL PRODUCTS
+    if (safeSlug === "all-products") {
+      return matchesSearch;
+    }
+
     // BEST SELLER
     if (safeSlug === "best-seller") {
       return product.isBestSeller && matchesSearch;
@@ -122,6 +127,7 @@ export default function CategoryPage({ params }) {
                 title={product.name}
                 description={product.description}
                 price={product.price}
+                mrp={product.mrp}
                 rating={product.rating || 4.5}
                 reviews={product.reviews || 0}
                 badge={

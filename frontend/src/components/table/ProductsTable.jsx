@@ -37,6 +37,7 @@ export default function ProductsTable({
       categoryid: item.categoryid,
       subCategoryId: item.subCategoryId,
       price: item.price,
+      weightGrams: item.weightGrams,
       stock: item.stock,
       status: item.stock === 0 ? "Out of Stock" : item.status,
       description: item.description,

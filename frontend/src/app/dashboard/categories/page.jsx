@@ -74,7 +74,7 @@ export default function Categories() {
   const handleDeleteSubCategory = (id) => {
     deleteSubCategory.mutate(id, {
       onSuccess: () => {
-        toast.success("SubCategory deleted");
+        toast.success("SubCategory deleted. Linked products were kept.");
       },
       onError: (err) => {
         toast.error(err?.response?.data?.message || "Delete failed");

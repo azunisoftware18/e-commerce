@@ -1,7 +1,6 @@
 import app from "./app.js";
 import dotenv from "dotenv";
 import prisma from "./db/db.js";
-import "./jobs/rewardCron.js";
 
 dotenv.config({ path: "./.env" });
 
@@ -18,7 +17,8 @@ async function db_connection() {
 }
 
 db_connection()
-  .then(() => {
+  .then(async () => {
+    await import("./jobs/rewardCron.js");
     app.listen(PORT, () => {
       console.log(`SERVER RUNNING ON http://localhost:${PORT}`);
     });

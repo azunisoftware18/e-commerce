@@ -14,6 +14,11 @@ import {
 } from "../utils/utils.js";
 import prisma from "../db/db.js";
 
+const legacyAccessTokenCookieOptions = {
+  ...cookieOptions,
+  path: "/api/v1/auth",
+};
+
 // 🔄 Helper function to merge guest cart AND wishlist to user
 const mergeGuestDataToUser = async (userId, sessionId) => {
   if (!sessionId) {
@@ -246,6 +251,7 @@ const signup = asyncHandler(async (req, res) => {
   // Send response with cookie
   return res
     .status(201)
+    .clearCookie("accessToken", legacyAccessTokenCookieOptions)
     .cookie("accessToken", accessToken, cookieOptions)
     .json(
       new ApiResponse(201, "Signup successful.", {
@@ -299,6 +305,7 @@ const login = asyncHandler(async (req, res) => {
 
   return res
     .status(200)
+    .clearCookie("accessToken", legacyAccessTokenCookieOptions)
     .cookie("accessToken", accessToken, cookieOptions)
     .json(
       new ApiResponse(200, "Login successful.", {
@@ -381,6 +388,7 @@ const updateAdmin = asyncHandler(async (req, res) => {
 const logout = asyncHandler(async (req, res) => {
   res
     .clearCookie("accessToken", cookieOptions)
+    .clearCookie("accessToken", legacyAccessTokenCookieOptions)
     .status(200)
     .json(new ApiResponse(200, "Logout successful."));
 });

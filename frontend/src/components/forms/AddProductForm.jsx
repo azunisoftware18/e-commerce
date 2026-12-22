@@ -49,8 +49,6 @@ export default function AddProductForm({
     ].filter(Boolean);
 
     onSubmit?.(data);
-    reset();
-    setPreviewImages({ front: null, back: null, left: null, right: null });
   };
 
   // Only one product image is required. The remaining image slots are optional.
@@ -80,7 +78,9 @@ export default function AddProductForm({
         name: editData.name,
         description: editData.description,
         price: editData.price,
+        mrp: editData.mrp ?? "",
         stock: editData.stock,
+        weightGrams: editData.weightGrams ?? "",
         status: editData.status,
         categoryid: editData.categoryid,
         subCategoryId: editData.subCategoryId,
@@ -192,6 +192,32 @@ export default function AddProductForm({
               {...register("price", { required: "Price is required" })}
             />
             <InputField
+              label="MRP (₹)"
+              placeholder="0.00"
+              type="number"
+              error={errors.mrp?.message}
+              {...register("mrp", {
+                validate: (value) =>
+                  !value ||
+                  Number(value) >= Number(watch("price")) ||
+                  "MRP must be equal to or greater than price",
+              })}
+            />
+            <InputField
+              label="Weight per unit (grams)"
+              placeholder="e.g. 250"
+              type="number"
+              min="1"
+              step="1"
+              isRequired
+              error={errors.weightGrams?.message}
+              {...register("weightGrams", {
+                required: "Product weight is required",
+                validate: (value) => (Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 2147483647) ||
+                  "Enter a positive whole number of grams",
+              })}
+            />
+            <InputField
               label="Stock Quantity"
               placeholder="e.g. 50"
               type="number"
@@ -246,10 +272,12 @@ export default function AddProductForm({
           
           <div className="space-y-1">
             <label className="text-sm font-semibold text-slate-700">
-              SubCategory *
+              SubCategory{!editData && " *"}
             </label>
             <select
-              {...register("subCategoryId", { required: "SubCategory is required" })}
+              {...register("subCategoryId", {
+                required: editData ? false : "SubCategory is required",
+              })}
                 className="w-full h-11.25 bg-slate-50 border border-slate-200 rounded-xl px-4 text-sm focus:ring-2 focus:ring-blue-500/20 outline-none transition-all"
             >
               <option value="">Select SubCategory</option>

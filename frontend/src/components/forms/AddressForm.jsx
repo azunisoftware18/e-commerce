@@ -6,6 +6,7 @@ import TextAreaField from "@/components/ui/TextAreaField";
 import SelectField from "@/components/ui/SelectField";
 import { MapPin } from "lucide-react";
 import { useCities, useLocationByPincode, useStates } from "@/lib/queries/location.query";
+import { useDeliveryPincode } from "@/lib/queries/useDeliveryPincode";
 
 export default function AddressForm({
   register,
@@ -28,6 +29,7 @@ export default function AddressForm({
   const { data: states = [] } = useStates();
   const { data: cities = [] } = useCities(selectedState);
   const { data: location } = useLocationByPincode(value?.pinCode);
+  const delivery = useDeliveryPincode(fields.pinCode ? value?.pinCode : "");
 
   const handleChange = (name, val) => {
     if (!onChange) return;
@@ -119,6 +121,7 @@ useEffect(() => {
       )}
       {/* PIN */}
       {fields.pinCode && (
+  <div>
   <InputField
     pattern="[0-9]{6}"
     type="text"
@@ -132,6 +135,16 @@ useEffect(() => {
     })}
     error={errors.pinCode?.message}
   />
+  <div role="status" className="mt-1 text-xs">
+    {delivery.isFetching ? "Checking delivery..." : delivery.isError ? (
+      <span className="text-rose-600">Unable to check delivery. <button type="button" className="underline" onClick={() => delivery.refetch()}>Retry</button></span>
+    ) : delivery.data && (
+      <span className={delivery.data.available ? "text-emerald-600" : "text-rose-600"}>
+        {delivery.data.message}
+      </span>
+    )}
+  </div>
+  </div>
 )}
 
       {/* STATE */}

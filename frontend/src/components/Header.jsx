@@ -7,6 +7,7 @@ import { useDispatch, useSelector } from "react-redux";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ShoppingCart,
+  Heart,
   User,
   MapPin,
   LogOut,
@@ -25,13 +26,14 @@ import { useCategories } from "@/lib/queries/useCategories";
 import { useProducts } from "@/lib/queries/useProducts";
 import { useSettings } from "@/lib/queries/useSettings";
 import { useCart } from "@/lib/queries/useCart";
+import { useWishlist } from "@/lib/queries/useWishlist";
 
 // Animated Hamburger Icon Component
 function AnimatedMenuIcon({ isOpen, onClick }) {
   return (
     <button
       onClick={onClick}
-      className="relative w-8 h-8 flex items-center justify-center focus:outline-none lg:hidden"
+      className="relative flex h-9 w-9 shrink-0 items-center justify-center focus:outline-none lg:hidden"
       aria-label={isOpen ? "Close menu" : "Open menu"}
     >
       <div className="relative w-5 h-5">
@@ -85,7 +87,7 @@ function AnimatedCartIcon({ quantity }) {
     <div id="header-cart">
       <Link
         href="/cart"
-        className="relative flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#2A4150] text-white font-medium text-xs hover:scale-105 transition-all duration-300"
+        className="relative flex h-9 min-w-10 shrink-0 items-center justify-center rounded-lg bg-[#2A4150] px-2 py-1.5 text-xs font-medium text-white transition-all duration-300 hover:scale-105 lg:h-auto lg:gap-2 lg:rounded-xl lg:px-3"
       >
         <motion.div
           className="relative"
@@ -98,7 +100,7 @@ function AnimatedCartIcon({ quantity }) {
           }
           transition={{ duration: 0.5, ease: "easeInOut" }}
         >
-          <ShoppingCart size={22} className="md:w-4 md:h-6" />
+          <ShoppingCart size={20} className="md:w-4 md:h-6" />
 
           <AnimatePresence mode="wait">
             {quantity > 0 && (
@@ -146,8 +148,10 @@ export default function Header() {
     (state) => state.auth,
   );
   const { data: cart, isLoading: isCartLoading } = useCart();
+  const { data: wishlist } = useWishlist();
 
 const cartItems = cart?.items || [];
+const wishlistItems = wishlist?.items || [];
 const totalQuantity = cartItems.reduce(
   (total, item) => total + item.quantity,
   0
@@ -254,13 +258,13 @@ const totalQuantity = cartItems.reduce(
     <>
       <header className="sticky top-0 z-50 w-full border-b border-slate-100 bg-white/95 backdrop-blur-md shadow-sm">
         <div className="mx-auto max-w-full px-3 sm:px-4 lg:px-8">
-          <div className="flex h-16 md:h-20 items-center justify-between gap-3">
-            <div className="flex items-center">
-              <Link href="/" className="flex items-center gap-3 flex-shrink-0">
+          <div className="flex h-16 md:h-20 items-center justify-between gap-2 md:gap-3">
+            <div className="min-w-0 flex-1">
+              <Link href="/" className="flex min-w-0 items-center gap-1 sm:gap-3">
                 <img
                   src={logoUrl}
                   alt="Logo"
-                  className="h-[60px] sm:h-[68px] md:h-[75px] lg:h-[85px] w-auto object-contain"
+                  className="h-11 w-auto max-w-[42vw] object-contain sm:h-[68px] sm:max-w-none md:h-[75px] lg:h-[85px]"
                 />
 
                 {settings?.companyName && (
@@ -303,13 +307,29 @@ const totalQuantity = cartItems.reduce(
               />
             </div>
 
-            <div className="flex items-center gap-0.5 sm:gap-1 md:gap-2">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5 md:gap-2">
               <button
-                className="lg:hidden p-2 text-slate-600 hover:text-[#2A4150] transition-colors"
+                className="flex h-9 w-9 shrink-0 items-center justify-center text-slate-600 transition-colors hover:text-[#2A4150] lg:hidden"
                 onClick={toggleMobileSearch}
               >
-                {isMobileSearchOpen ? <X size={22} /> : <Search size={22} />}
+                {isMobileSearchOpen ? <X size={20} /> : <Search size={20} />}
               </button>
+
+              <Link
+                href="/cart?tab=wishlist"
+                aria-label={`Wishlist${wishlistItems.length ? ` (${wishlistItems.length})` : ""}`}
+                className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-pink-200 bg-pink-50 p-0 text-pink-600 transition-all duration-300 hover:scale-105 hover:bg-pink-100 lg:h-auto lg:w-auto lg:gap-2 lg:rounded-xl lg:px-2.5 lg:py-1.5"
+              >
+                <Heart size={18} className="lg:h-5 lg:w-5" />
+                <span className="hidden lg:inline text-sm font-semibold">
+                  Wishlist
+                </span>
+                {wishlistItems.length > 0 && (
+                  <span className="absolute -right-2 -top-2 flex h-5 min-w-5 items-center justify-center rounded-full bg-pink-500 px-1 text-[10px] font-bold text-white ring-2 ring-white">
+                    {wishlistItems.length}
+                  </span>
+                )}
+              </Link>
 
               <AnimatedCartIcon quantity={totalQuantity} />
 
@@ -581,7 +601,7 @@ function NavLink({ item }) {
       <Link
         href={href}
         onClick={(e) => {
-          if (!isString) {
+          if (hasSubCategories) {
             e.preventDefault();
           }
         }}
@@ -661,7 +681,7 @@ function MobileNavLink({ item, onClose, index = 0 }) {
         <Link
           href={href}
           onClick={(e) => {
-            if (!isString) {
+            if (hasSub) {
               e.preventDefault();
             } else {
               onClose();

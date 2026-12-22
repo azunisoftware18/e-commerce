@@ -56,10 +56,6 @@ const router = useRouter();
       <div className="flex items-center justify-between mb-6">
         <div>
           <div className="flex items-center gap-2">
-            <Sparkles
-              size={20}
-              className="text-[#2A4150]"
-            />
 
             <h2 className="text-xl sm:text-2xl font-black text-slate-900">
               You Might Also Like
@@ -106,6 +102,7 @@ const router = useRouter();
                 title={product.name}
                 description={product.description}
                 price={product.price}
+                mrp={product.mrp}
                 stock={product.stock}
                 status={product.status}
                 category={product.category}

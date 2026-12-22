@@ -244,25 +244,22 @@ export const deleteSubCategory = asyncHandler(async (req, res) => {
 
   const subCategory = await prisma.subCategory.findUnique({
     where: { id },
-    include: {
-      products: true,
-    },
   });
 
   if (!subCategory) {
     return ApiError.send(res, 404, "SubCategory not found");
   }
 
-  // Block delete if products exist
-  if (subCategory.products.length > 0) {
-    return ApiError.send(
-      res,
-      400,
-      "Cannot delete subcategory. Please delete its products first."
-    );
-  }
+  await prisma.$transaction([
+    prisma.product.updateMany({
+      where: { subCategoryId: id },
+      data: { subCategoryId: null },
+    }),
+    prisma.subCategory.delete({
+      where: { id },
+    }),
+  ]);
 
-  // Delete image from S3 if exists
   if (subCategory.image?.key) {
     try {
       await deleteByKey(subCategory.image.key);
@@ -271,12 +268,7 @@ export const deleteSubCategory = asyncHandler(async (req, res) => {
     }
   }
 
-  // Delete subcategory from database
-  await prisma.subCategory.delete({
-    where: { id },
-  });
-
   return res.status(200).json(
-    new ApiResponse(200, "SubCategory deleted successfully")
+    new ApiResponse(200, "SubCategory deleted successfully; linked products were kept")
   );
 });

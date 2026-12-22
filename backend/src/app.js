@@ -42,7 +42,8 @@ import wishlistRoutes from "./routes/wishlist.routes.js";
 import rewardRoutes from "./routes/reward.routes.js";
 import auditRoutes from "./routes/audit.routes.js";
 import newsletterRoutes from "./routes/newsletter.routes.js";
-import shiprocketRoutes from "./routes/shiprocket.routes.js";
+// import shiprocketRoutes from "./routes/shiprocket.routes.js";
+import delhiveryRoutes from "./routes/delhivery.routes.js";
 
 // routes declaration
 app.use("/api/v1/auth", userRouter);
@@ -64,7 +65,8 @@ app.use("/api/v1/wishlist", wishlistRoutes);
 app.use("/api/v1/rewards", rewardRoutes);
 app.use("/api/v1/audit", auditRoutes);
 app.use("/api/v1/newsletter", newsletterRoutes);
-app.use("/api/v1/shiprocket", shiprocketRoutes);
+// app.use("/api/v1/shiprocket", shiprocketRoutes);
+app.use("/api/v1/delhivery", delhiveryRoutes);
 
 app.use((err, req, res, next) => {
   console.error("ERROR 💥", err);

@@ -1,10 +1,26 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { ArrowLeft, Truck, Zap, ShieldCheck, Heart } from "lucide-react";
+import {
+  ArrowLeft,
+  Truck,
+  Zap,
+  ShieldCheck,
+  Heart,
+  Share2,
+  Mail,
+} from "lucide-react";
+import {
+  FaFacebookF,
+  FaInstagram,
+  FaLink,
+  FaWhatsapp,
+  FaXTwitter,
+} from "react-icons/fa6";
 import QuantitySelector from "@/components/common/QuantitySelector";
-import { useProduct } from "@/lib/queries/useProducts";
-import { useState } from "react";
+import ProductSection from "@/components/common/ProductSection";
+import { useProduct, useProducts } from "@/lib/queries/useProducts";
+import { useEffect, useRef, useState } from "react";
 import { Poppins } from "next/font/google";
 import { useCart } from "@/lib/queries/useCart";
 import {
@@ -17,6 +33,7 @@ import {
   useAddToWishlist,
   useRemoveWishlistItem,
 } from "@/lib/mutations/useWishlist";
+import toast from "react-hot-toast";
 
 // 1. Poppins font configured only for this page
 const poppins = Poppins({
@@ -27,6 +44,7 @@ const poppins = Poppins({
 export default function ViewProductPage() {
   const { id } = useParams();
   const { data: product, isLoading } = useProduct(id);
+  const { data: allProducts = [] } = useProducts();
   // Cart
   const { data: cart } = useCart();
 
@@ -66,7 +84,21 @@ export default function ViewProductPage() {
 
   const isOutOfStock =
     product?.status === "Out_of_Stock" || product?.stock === 0;
+  const shareTitle = product?.name || product?.title || "Product";
+  const numericPrice = Number(product?.price || 0);
+  const numericMrp =
+    product?.mrp == null || product?.mrp === ""
+      ? numericPrice
+      : Number(product.mrp);
+  const discountPercent =
+    numericMrp && numericMrp > numericPrice
+      ? Math.round(((numericMrp - numericPrice) / numericMrp) * 100)
+      : 0;
   const [selectedImage, setSelectedImage] = useState(0);
+  const [zoomPosition, setZoomPosition] = useState(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState("");
+  const shareMenuRef = useRef(null);
   const imageOrder = ["1_front", "2_back", "3_left", "4_right"];
 
   const sortedImages = [...(product?.images || [])].sort((a, b) => {
@@ -76,6 +108,43 @@ export default function ViewProductPage() {
 
     return aIndex - bIndex;
   });
+  const activeImageUrl =
+    sortedImages?.[selectedImage]?.signedUrl ||
+    sortedImages?.[selectedImage]?.url ||
+    "/placeholder-image.png";
+  const relatedProducts = allProducts.filter(
+    (item) => item.id !== product?.id,
+  );
+
+  useEffect(() => {
+    if (!shareOpen) return;
+
+    const handlePointerDown = (event) => {
+      if (!shareMenuRef.current?.contains(event.target)) {
+        setShareOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setShareOpen(false);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [shareOpen]);
+
+  const copyProductLink = async (message) => {
+    setShareOpen(false);
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.success(message);
+    } catch {
+      toast.error("Could not copy the product link.");
+    }
+  };
 
   if (isLoading)
     return (
@@ -117,64 +186,195 @@ export default function ViewProductPage() {
         </button>
       </div>
 
-      <div className="w-full mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-20 items-start">
-          {/* --- 🖼️ LEFT: Image Section (Sticky on Desktop) --- */}
-          <div className="lg:sticky lg:top-36">
-            {/* Main Image */}
-            <div className="relative aspect-[4/5] rounded-[2rem] border border-slate-200 overflow-hidden bg-slate-50">
-              <img
-                src={
-                  sortedImages?.[selectedImage]?.signedUrl ||
-                  sortedImages?.[selectedImage]?.url ||
-                  "/placeholder-image.png"
-                }
-                alt={product?.name}
-                className="w-full h-full object-cover"
-              />
-              <button
-                onClick={handleWishlist}
-                className="absolute top-5 right-5 z-20 w-12 h-12 rounded-full bg-white shadow-lg flex items-center justify-center"
-              >
-                <Heart
-                  size={24}
-                  className={
-                    isWishlisted
-                      ? "fill-pink-500 text-pink-500"
-                      : "text-slate-500"
-                  }
-                />
-              </button>
-            </div>
+      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 xl:gap-12 items-start">
+          <div className="lg:sticky lg:top-8">
+            <div
+              className={`grid ${
+                sortedImages.length > 1
+                  ? "grid-cols-1 lg:grid-cols-[4rem_minmax(0,1fr)]"
+                  : "grid-cols-1"
+              } gap-3 items-start`}
+            >
+              {sortedImages.length > 1 && (
+                <div className="order-2 lg:order-1 flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto lg:max-h-[600px]">
+                  {sortedImages.map((img, index) => (
+                    <button
+                      key={img.id}
+                      type="button"
+                      onClick={() => setSelectedImage(index)}
+                      aria-label={`View product image ${index + 1}`}
+                      aria-pressed={selectedImage === index}
+                      className={`w-14 h-14 shrink-0 rounded-xl overflow-hidden border-2 transition-colors ${
+                        selectedImage === index
+                          ? "border-[#2A4150]"
+                          : "border-slate-200 hover:border-slate-400"
+                      }`}
+                    >
+                      <img
+                        src={img.signedUrl || img.url}
+                        alt=""
+                        className="w-full h-full object-contain p-1"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
 
-            {/* Thumbnails are only useful when there is more than one image. */}
-            {sortedImages.length > 1 && (
-              <div className="grid grid-cols-4 gap-4 mt-5">
-                {sortedImages.map((img, index) => (
+              <div className="order-1 lg:order-2 relative">
+                <div className="relative aspect-square">
                   <div
-                    key={img.id}
-                    onClick={() => setSelectedImage(index)}
-                    className={`aspect-square rounded-xl overflow-hidden border-2 cursor-pointer transition-all ${
-                      selectedImage === index
-                        ? "border-blue-600"
-                        : "border-slate-200 hover:border-slate-400"
-                    }`}
+                    onMouseMove={(event) => {
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      setZoomPosition({
+                        x: Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            ((event.clientX - bounds.left) / bounds.width) * 100,
+                          ),
+                        ),
+                        y: Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            ((event.clientY - bounds.top) / bounds.height) * 100,
+                          ),
+                        ),
+                      });
+                    }}
+                    onMouseLeave={() => setZoomPosition(null)}
+                    className="absolute inset-0 cursor-crosshair overflow-hidden rounded-3xl border border-slate-200 bg-white"
                   >
                     <img
-                      src={img.signedUrl || img.url}
-                      alt={`Product ${index + 1}`}
-                      className="w-full h-full object-cover"
+                      src={activeImageUrl}
+                      alt={product?.name}
+                      className="w-full h-full object-contain p-4 sm:p-8"
                     />
                   </div>
-                ))}
+                  <div className="absolute top-4 right-4 z-40 flex items-start gap-2">
+                    <div ref={shareMenuRef} className="relative">
+                      <button
+                        type="button"
+                        aria-label="Share product"
+                        aria-expanded={shareOpen}
+                        aria-controls="product-share-menu"
+                        onClick={() => {
+                          setShareUrl(window.location.href);
+                          setShareOpen((open) => !open);
+                        }}
+                        className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-600 shadow-md transition hover:bg-slate-50 hover:text-[#2A4150]"
+                      >
+                        <Share2 size={20} />
+                      </button>
+                      {shareOpen && (
+                        <div
+                          id="product-share-menu"
+                          role="group"
+                          aria-label="Share options"
+                          className="absolute right-0 top-full mt-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyProductLink(
+                                "Link copied. Paste it into Instagram to share.",
+                              )
+                            }
+                            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <FaInstagram className="text-pink-600" />
+                            Instagram
+                          </button>
+                          <a
+                            role="menuitem"
+                            href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setShareOpen(false)}
+                            className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <FaFacebookF className="text-blue-600" />
+                            Facebook
+                          </a>
+                          <a
+                            href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(shareTitle)}&url=${encodeURIComponent(shareUrl)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setShareOpen(false)}
+                            className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <FaXTwitter className="text-slate-900" />
+                            X
+                          </a>
+                          <a
+                            href={`mailto:?subject=${encodeURIComponent(shareTitle)}&body=${encodeURIComponent(`${shareTitle}\n${shareUrl}`)}`}
+                            onClick={() => setShareOpen(false)}
+                            className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <Mail size={16} className="text-slate-500" />
+                            Email
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyProductLink("Product link copied.")
+                            }
+                            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <FaLink className="text-slate-500" />
+                            Copy link
+                          </button>
+                          <a
+                            href={`https://wa.me/?text=${encodeURIComponent(`${shareTitle} ${shareUrl}`)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setShareOpen(false)}
+                            className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
+                          >
+                            <FaWhatsapp className="text-green-600" />
+                            WhatsApp
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleWishlist}
+                      aria-label={
+                        isWishlisted ? "Remove from wishlist" : "Add to wishlist"
+                      }
+                      className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-500 shadow-md"
+                    >
+                      <Heart
+                        size={22}
+                        className={
+                          isWishlisted
+                            ? "fill-pink-500 text-pink-500"
+                            : "text-slate-500"
+                        }
+                      />
+                    </button>
+                  </div>
+                </div>
+                {zoomPosition && activeImageUrl !== "/placeholder-image.png" && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[calc(100%+1rem)] top-0 z-30 hidden aspect-square w-[min(40vw,560px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl lg:block"
+                    style={{
+                      backgroundImage: `url("${activeImageUrl}")`,
+                      backgroundRepeat: "no-repeat",
+                      backgroundSize: "250% 250%",
+                      backgroundPosition: `${zoomPosition.x}% ${zoomPosition.y}%`,
+                    }}
+                  />
+                )}
               </div>
-            )}
+            </div>
           </div>
 
-          {/* --- 📝 RIGHT: Details Section (Using Flex Order) --- */}
-          <div className="flex flex-col">
-            {/* 1. Header (Always Top) - Order 1 */}
-            <div className="border-b border-slate-100 pb-6 order-1">
+          <div className="min-w-0 flex flex-col">
+            <div className="border-b border-slate-100 pb-5">
               <div className="flex items-center gap-2 mb-4">
                 <span
                   className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${
@@ -187,105 +387,118 @@ export default function ViewProductPage() {
                 </span>
               </div>
 
-              {/* --- EXACT POPPINS STYLE APPLIED TO PRODUCT NAME (H1) --- */}
               <h1
-                className={`text-[32px] font-semibold text-[#141516] leading-[38.4px] tracking-[0.6px] text-left ${poppins.className}`}
+                className={`text-2xl md:text-[30px] font-semibold text-[#141516] leading-tight tracking-wide text-left break-words ${poppins.className}`}
               >
                 {product.name || product.title}
               </h1>
             </div>
 
-            {/* 2. Price Section - Order 2 */}
-            <div className="pt-8 order-2 flex flex-col">
-              <div className="flex items-baseline gap-4">
-                {/* --- EXACT POPPINS STYLE WITHOUT .00 FORMATTING --- */}
+            <div className="pt-5 flex flex-col">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                {discountPercent > 0 && (
+                  <span className="text-xl text-rose-600">
+                    -{discountPercent}%
+                  </span>
+                )}
                 <span
-                  className={`text-[28px] font-semibold text-[#141516] leading-[42px] tracking-[0.6px] text-left ${poppins.className}`}
+                  className={`text-3xl font-semibold text-[#141516] leading-tight ${poppins.className}`}
                 >
-                  Rs.{Number(product?.price || 0).toLocaleString("en-IN")}
+                  Rs.{numericPrice.toLocaleString("en-IN")}
                 </span>
               </div>
-              {/* --- SUBTEXT: Price Inclusive of All Taxes --- */}
+              {numericMrp !== null && Number.isFinite(numericMrp) && (
+                <p className={`mt-1 text-sm text-slate-500 ${poppins.className}`}>
+                  M.R.P.:{" "}
+                  <span
+                    className={
+                      numericMrp > numericPrice ? "line-through" : ""
+                    }
+                  >
+                    Rs.{numericMrp.toLocaleString("en-IN")}
+                  </span>
+                </p>
+              )}
               <p
-                className={`text-sm text-slate-500 font-normal mt-0.5 ${poppins.className}`}
+                className={`text-sm text-slate-600 font-normal mt-1 ${poppins.className}`}
               >
                 Price Inclusive of All Taxes
               </p>
             </div>
 
-            <div className="py-8 order-4 lg:order-3">
-              <div className="bg-slate-50/50 rounded-3xl p-6 md:p-8 border border-slate-100 relative">
-                <div className="absolute -top-3 left-8 bg-white px-4 py-1 border border-slate-100 rounded-full flex items-center gap-2 shadow-sm">
-                  <Zap size={14} className="text-amber-500 fill-amber-500" />
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                    Product Highlights
-                  </span>
-                </div>
-
-                {/* --- EXACT POPPINS STYLE APPLIED TO DESCRIPTION --- */}
+            <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/50 p-5 md:p-6">
+              <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+                <Zap size={17} className="text-amber-500 fill-amber-500" />
+                <h2 className="text-base font-bold text-slate-800">
+                  Product Description
+                </h2>
+              </div>
+              {product.description ? (
                 <div
-                  className={`product-description mt-2 ${poppins.className} text-[22px] font-semibold text-[#141516] leading-[33px] tracking-[0.6px] text-left [&_h1]:text-[22px] [&_h1]:font-semibold [&_h1]:leading-[33px] [&_h2]:text-[22px] [&_h2]:font-semibold [&_h2]:leading-[33px] [&_h3]:text-[22px] [&_h3]:font-semibold [&_h3]:leading-[33px] [&_p]:text-[22px] [&_p]:font-semibold [&_p]:leading-[33px]`}
+                  className={`product-description mt-4 ${poppins.className}`}
                   dangerouslySetInnerHTML={{
-                    __html: product.description || "",
+                    __html: product.description,
                   }}
                 />
-              </div>
+              ) : (
+                <p className="mt-4 text-sm text-slate-500">
+                  No product description available.
+                </p>
+              )}
+            </section>
 
-              <div className="flex flex-col gap-4 mt-8 order-3 lg:order-4">
-                {!cartItem ? (
-                  <button
-                    disabled={isOutOfStock}
-                    onClick={() => {
-                      if (isOutOfStock) {
-                        alert("This product is out of stock");
-                        return;
-                      }
+            <div className="mt-6 flex flex-col gap-4">
+              {!cartItem ? (
+                <button
+                  disabled={isOutOfStock}
+                  onClick={() => {
+                    if (isOutOfStock) {
+                      alert("This product is out of stock");
+                      return;
+                    }
 
-                      // --- FIXED ADD TO CART LOGIC (Name & sortedImages) ---
-                      addToCart({
+                    addToCart({
+                      productId: product.id,
+                      quantity: 1,
+                    });
+                  }}
+                  className={`w-full py-4 rounded-xl font-black text-lg transition-all active:scale-95 ${
+                    isOutOfStock
+                      ? "bg-slate-200 text-slate-400 cursor-not-allowed"
+                      : "bg-[#2A4150] text-white hover:bg-[#1a2b36]"
+                  }`}
+                >
+                  {isOutOfStock ? "OUT OF STOCK" : "ADD TO CART"}
+                </button>
+              ) : (
+                <div className="w-full bg-[#2A4150] rounded-xl overflow-hidden shadow-lg">
+                  <QuantitySelector
+                    variant="button"
+                    quantity={cartItem.quantity}
+                    onIncrease={() => {
+                      if (cartItem.quantity >= product.stock)
+                        return alert("Out of stock!");
+                      updateCart({
                         productId: product.id,
-                        quantity: 1,
+                        quantity: cartItem.quantity + 1,
                       });
                     }}
-                    className={`w-full py-4 rounded-xl font-black text-lg transition-all active:scale-95 ${
-                      isOutOfStock
-                        ? "bg-slate-200 text-slate-400 cursor-not-allowed"
-                        : "bg-[#2A4150] text-white hover:bg-[#1a2b36]"
-                    }`}
-                  >
-                    {isOutOfStock ? "OUT OF STOCK" : "ADD TO CART"}
-                  </button>
-                ) : (
-                  <div className="w-full h-full bg-[#2A4150] rounded-xl overflow-hidden shadow-lg">
-                    <QuantitySelector
-                      variant="button"
-                      quantity={cartItem.quantity}
-                      onIncrease={() => {
-                        if (cartItem.quantity >= product.stock)
-                          return alert("Out of stock!");
+                    onDecrease={() => {
+                      if (cartItem.quantity === 1) {
+                        removeCartItem(product.id);
+                      } else {
                         updateCart({
                           productId: product.id,
-                          quantity: cartItem.quantity + 1,
+                          quantity: cartItem.quantity - 1,
                         });
-                      }}
-                      onDecrease={() => {
-                        if (cartItem.quantity === 1) {
-                          removeCartItem(product.id);
-                        } else {
-                          updateCart({
-                            productId: product.id,
-                            quantity: cartItem.quantity - 1,
-                          });
-                        }
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
-            {/* 5. Trust Badges - Always Last (Order 5) */}
-            <div className="mt-6 lg:mt-10 grid grid-cols-2 gap-4 order-5">
+            <div className="mt-6 grid grid-cols-2 gap-4">
               <div className="flex items-center gap-3 p-4 rounded-2xl border border-slate-100 bg-white">
                 <Truck className="text-blue-600" size={24} />
                 <p className="text-xs font-bold text-slate-900 leading-tight">
@@ -307,6 +520,12 @@ export default function ViewProductPage() {
           </div>
         </div>
       </div>
+      <ProductSection
+        title="More Products"
+        description="Discover more products from our store."
+        products={relatedProducts}
+        isBestSeller
+      />
     </div>
   );
 }

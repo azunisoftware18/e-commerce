@@ -54,6 +54,8 @@ export default function Products() {
       categoryid: item.category?.id,
       subCategoryId: item.subCategoryId,
       price: item.price,
+      mrp: item.mrp,
+      weightGrams: item.weightGrams,
       stock: item.stock,
       status: item.status,
       images: item.images,
@@ -76,9 +78,6 @@ export default function Products() {
             setOpen(false);
             setEditProduct(null);
           },
-          onError: (error) => {
-            toast.error(error?.response?.data?.message || "Update failed");
-          },
         },
       );
     } else {
@@ -86,9 +85,6 @@ export default function Products() {
         onSuccess: () => {
           toast.success("Product created successfully!");
           setOpen(false);
-        },
-        onError: (error) => {
-          toast.error(error?.response?.data?.message || "Create failed");
         },
       });
     }
@@ -101,6 +97,8 @@ export default function Products() {
       name: product.name,
       description: product.description,
       price: product.price,
+      mrp: product.mrp,
+      weightGrams: product.weightGrams,
       stock: product.stock,
       status: product.status,
       categoryid: product.categoryid || product.category?.id,

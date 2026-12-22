@@ -1,3 +1,4 @@
+import { validGrams } from "../utils/shippingWeight.js";
 import fs from "fs";
 import path from "path";
 import prisma from "../db/db.js";
@@ -9,7 +10,7 @@ import { upload, deleteByKey, getSignedFileUrl } from "../utils/s3Service.js";
 const UPLOAD_DIR = process.env.UPLOAD_DIR || "/home/shiv/uploads";
 
 const createProduct = asyncHandler(async (req, res) => {
-  const { name, description, categoryid, subCategoryId, price, stock, status } =
+  const { name, description, categoryid, subCategoryId, price, mrp, stock, status } =
     req.body;
   const { id: createdby, role } = req.user;
   const files = [
@@ -90,6 +91,30 @@ if (files.length < 1) {
     return ApiError.send(res, 400, "Invalid price format.");
   }
 
+  const numericMrp =
+    mrp === undefined || mrp === "" || mrp === null
+      ? null
+      : parseFloat(typeof mrp === "string" ? mrp.replace(/[^0-9.]/g, "") : mrp);
+  if (
+    numericMrp !== null &&
+    (!Number.isFinite(numericMrp) || numericMrp < numericPrice)
+  ) {
+    files.forEach((file) => {
+      const localFilePath = path.join(UPLOAD_DIR, "images", file.filename);
+      if (fs.existsSync(localFilePath)) {
+        fs.unlinkSync(localFilePath);
+      }
+    });
+    return ApiError.send(
+      res,
+      400,
+      "MRP must be equal to or greater than price.",
+    );
+  }
+
+  if (!validGrams(req.body.weightGrams)) {
+    return ApiError.send(res, 400, "Enter a positive whole-number weight in grams.");
+  }
   const numericStock = parseInt(stock);
   if (isNaN(numericStock)) {
     // Clean up uploaded files
@@ -173,7 +198,9 @@ uploadedImages = await Promise.all(
       categoryid,
       subCategoryId: subCategoryId,
       price: numericPrice,
+      mrp: numericMrp,
       stock: numericStock,
+      weightGrams: Number(req.body.weightGrams),
       status,
       createdby,
       images: {
@@ -296,7 +323,7 @@ product.images.sort((a, b) => {
 
 const updateProduct = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, description, categoryid, subCategoryId, price, stock, status } =
+  const { name, description, categoryid, subCategoryId, price, mrp, stock, status } =
     req.body;
 
   if (req.user?.role !== "Admin") {
@@ -363,94 +390,6 @@ const updateProduct = asyncHandler(async (req, res) => {
     }
   }
 
-  /* ---------- IMAGE REPLACEMENT WITH S3 ---------- */
-  let imageUpdateData = undefined;
-
-  const files = [
-  req.files?.frontImage?.[0],
-  req.files?.backImage?.[0],
-  req.files?.leftImage?.[0],
-  req.files?.rightImage?.[0],
-].filter(Boolean);
-
-if (files.length > 0) {
-    try {
-      // Delete old images from S3
-      for (const img of existingProduct.images) {
-        if (img.key) {
-          try {
-            await deleteByKey(img.key);
-          } catch (error) {
-            console.error("Failed to delete old S3 image:", error);
-          }
-        }
-      }
-
-      
-
-const files = [
-  req.files.frontImage?.[0],
-  req.files.backImage?.[0],
-  req.files.leftImage?.[0],
-  req.files.rightImage?.[0],
-].filter(Boolean);
-
-const imageTypes = [
-  "1_front",
-  "2_back",
-  "3_left",
-  "4_right",
-];
-
-const uploadedImages = await Promise.all(
-  files.map(async (file, index) => {
-    const localFilePath = path.join(
-      UPLOAD_DIR,
-      "images",
-      file.filename
-    );
-
-    const fileName =
-      `${imageTypes[index]}_${Date.now()}_${file.originalname}`;
-
-    const s3Result = await upload(localFilePath, fileName);
-
-    return {
-      key: s3Result.key,
-      url: s3Result.url,
-    };
-  })
-);
-
-      // Delete old image records from database
-      await prisma.productImage.deleteMany({
-        where: { productId: id },
-      });
-
-      // Create new image records
-      imageUpdateData = {
-        images: {
-          create: uploadedImages,
-        },
-      };
-    } catch (error) {
-      // Clean up new files on error
-      files.forEach((file) => {
-  const localFilePath = path.join(
-    UPLOAD_DIR,
-    "images",
-    file.filename
-  );
-
-  if (fs.existsSync(localFilePath)) {
-    fs.unlinkSync(localFilePath);
-  }
-});
-      console.error("S3 Upload Error:", error);
-      return ApiError.send(res, 500, "Failed to upload images. Please try again.");
-    }
-  }
-
   const numericPrice =
     price !== undefined ? parseFloat(price) : existingProduct.price;
 
@@ -458,11 +397,93 @@ const uploadedImages = await Promise.all(
     return ApiError.send(res, 400, "Invalid price format.");
   }
 
+  const numericMrp =
+    mrp === undefined
+      ? existingProduct.mrp
+      : mrp === "" || mrp === null
+        ? null
+        : parseFloat(typeof mrp === "string" ? mrp.replace(/[^0-9.]/g, "") : mrp);
+  if (
+    numericMrp !== null &&
+    (!Number.isFinite(Number(numericMrp)) ||
+      Number(numericMrp) < Number(numericPrice))
+  ) {
+    return ApiError.send(
+      res,
+      400,
+      "MRP must be equal to or greater than price.",
+    );
+  }
+
   const numericStock =
     stock !== undefined ? parseInt(stock, 10) : existingProduct.stock;
 
+  if (req.body.weightGrams !== undefined && !validGrams(req.body.weightGrams)) {
+    return ApiError.send(res, 400, "Enter a positive whole-number weight in grams.");
+  }
   if (stock !== undefined && (isNaN(numericStock) || numericStock < 0)) {
     return ApiError.send(res, 400, "Invalid stock value.");
+  }
+
+  const nextSubCategoryId =
+    subCategoryId !== undefined
+      ? subCategoryId || null
+      : existingProduct.subCategoryId;
+  if (nextSubCategoryId) {
+    const subCategoryExists = await prisma.subCategory.findUnique({
+      where: { id: nextSubCategoryId },
+      select: { id: true },
+    });
+    if (!subCategoryExists) {
+      return ApiError.send(res, 404, "SubCategory not found.");
+    }
+  }
+
+  /* ---------- IMAGE REPLACEMENT WITH S3 ---------- */
+  const files = [
+    req.files?.frontImage?.[0],
+    req.files?.backImage?.[0],
+    req.files?.leftImage?.[0],
+    req.files?.rightImage?.[0],
+  ].filter(Boolean);
+  const uploadedImages = [];
+  let imageUpdateData;
+
+  if (files.length > 0) {
+    const imageTypes = ["1_front", "2_back", "3_left", "4_right"];
+    try {
+      for (const [index, file] of files.entries()) {
+        const localFilePath = path.join(UPLOAD_DIR, "images", file.filename);
+        const fileName = `${imageTypes[index]}_${Date.now()}_${file.originalname}`;
+        const s3Result = await upload(localFilePath, fileName);
+        uploadedImages.push({ key: s3Result.key, url: s3Result.url });
+      }
+
+      imageUpdateData = {
+        images: {
+          deleteMany: {},
+          create: uploadedImages,
+        },
+      };
+    } catch (error) {
+      for (const file of files) {
+        const localFilePath = path.join(UPLOAD_DIR, "images", file.filename);
+        if (fs.existsSync(localFilePath)) {
+          fs.unlinkSync(localFilePath);
+        }
+      }
+      for (const image of uploadedImages) {
+        if (image.key) {
+          try {
+            await deleteByKey(image.key);
+          } catch (cleanupError) {
+            console.error("Failed to clean up uploaded S3 image:", cleanupError);
+          }
+        }
+      }
+      console.error("S3 Upload Error:", error);
+      return ApiError.send(res, 500, "Failed to upload images. Please try again.");
+    }
   }
 
   // Update product with optional image data
@@ -470,11 +491,10 @@ const uploadedImages = await Promise.all(
     name: name?.trim() ?? existingProduct.name,
     description: description ?? existingProduct.description,
     categoryid: categoryid ?? existingProduct.categoryid,
-    subCategoryId:
-      subCategoryId !== undefined
-        ? subCategoryId
-        : existingProduct.subCategoryId,
-    price: price !== undefined ? parseFloat(price) : existingProduct.price,
+    subCategoryId: nextSubCategoryId,
+    price: numericPrice,
+    mrp: numericMrp,
+    ...(req.body.weightGrams !== undefined && { weightGrams: Number(req.body.weightGrams) }),
     stock: stock !== undefined ? parseInt(stock) : existingProduct.stock,
     status: status ?? existingProduct.status,
   };
@@ -484,11 +504,37 @@ const uploadedImages = await Promise.all(
     Object.assign(updateData, imageUpdateData);
   }
 
-  const updatedProduct = await prisma.product.update({
-    where: { id },
-    data: updateData,
-    include: { images: true },
-  });
+  let updatedProduct;
+  try {
+    updatedProduct = await prisma.product.update({
+      where: { id },
+      data: updateData,
+      include: { images: true },
+    });
+  } catch (error) {
+    for (const image of uploadedImages) {
+      if (image.key) {
+        try {
+          await deleteByKey(image.key);
+        } catch (cleanupError) {
+          console.error("Failed to clean up uploaded S3 image:", cleanupError);
+        }
+      }
+    }
+    throw error;
+  }
+
+  if (imageUpdateData) {
+    for (const image of existingProduct.images) {
+      if (image.key) {
+        try {
+          await deleteByKey(image.key);
+        } catch (error) {
+          console.error("Failed to delete replaced S3 image:", error);
+        }
+      }
+    }
+  }
 
   return res.status(200).json(
     new ApiResponse(200, "Product updated successfully.", {

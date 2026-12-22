@@ -73,6 +73,7 @@ model Product {
   description        String             @db.LongText
   categoryid         String
   price              Decimal
+  mrp                Decimal?
   stock              Int
   status             ProductStatus
   createdAt          DateTime           @default(now())
@@ -118,10 +119,10 @@ model Order {
   createdby          String
   shippingId         String
   trackingId         String?
-  shiprocketReference  String? @unique
-  shiprocketOrderId    String? @unique
-  shiprocketShipmentId String?
-  shiprocketStatus     String?
+  // shiprocketReference  String? @unique
+  // shiprocketOrderId    String? @unique
+  // shiprocketShipmentId String?
+  // shiprocketStatus     String?
   courierName        String?
   creator            User                @relation("CreatedOrders", fields: [createdby], references: [id], map: "Order_createdby_fkey")
   customer           User                @relation("CustomerOrders", fields: [customerid], references: [id], map: "Order_customerid_fkey")
@@ -137,6 +138,7 @@ model Order {
   transactionId      String?             @map("transaction_id")
   merchantOrderId    String?             @map("merchant_order_id")
   bankReferenceId    String?             @map("bank_reference_id")
+  delhiveryShipment  DelhiveryShipment?
 
   @@index([createdby], map: "Order_createdby_fkey")
   @@index([customerid], map: "Order_customerid_fkey")
@@ -350,6 +352,39 @@ model Newsletter {
   id        String   @id @default(uuid())
   email     String   @unique
   createdAt DateTime @default(now())
+}
+
+model DelhiveryWarehouse {
+  id        String   @id @default(uuid())
+  name      String
+  data      Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  shipments DelhiveryShipment[]
+
+  @@index([name])
+  @@map("delhivery_warehouse")
+}
+
+model DelhiveryShipment {
+  id               String            @id @default(uuid())
+  orderId          String            @unique
+  warehouseId      String
+  waybill          String            @unique
+  weightGrams      Int
+  lengthCm         Float?
+  breadthCm        Float?
+  heightCm         Float?
+  shippingMode     String
+  status           String            @default("manifesting")
+  providerResponse Json
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  order            Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  warehouse        DelhiveryWarehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([warehouseId])
+  @@map("delhivery_shipment")
 }
 
 enum RewardType {

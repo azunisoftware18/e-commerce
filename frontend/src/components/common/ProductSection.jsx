@@ -184,6 +184,7 @@ py-8
                   title={product.name}
                   description={product.description}
                   price={product.price}
+                  mrp={product.mrp}
                   rating={product.rating || 4.5}
                   reviews={product.reviews || 0}
                   stock={product.stock}

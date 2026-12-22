@@ -86,7 +86,7 @@ const createCategory = asyncHandler(async (req, res) => {
 // Get all categories - WITH SIGNED URLs ✅
 const getAllCategories = asyncHandler(async (req, res) => {
   const categories = await prisma.category.findMany({
-    include: { creator: true, products: true, subCategories: true },
+    include: { subCategories: true },
   });
 
   // Generate signed URLs for each category image
@@ -229,14 +229,17 @@ const deleteCategory = asyncHandler(async (req, res) => {
 
   const existingCategory = await prisma.category.findUnique({
     where: { id },
-    include: { products: true },
   });
 
   if (!existingCategory) {
     return ApiError.send(res, 404, "Category not found.");
   }
 
-  if (existingCategory.products.length > 0) {
+  const productCount = await prisma.product.count({
+    where: { categoryid: id },
+  });
+
+  if (productCount > 0) {
     return ApiError.send(
       res,
       400,

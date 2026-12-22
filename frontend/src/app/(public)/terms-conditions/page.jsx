@@ -9,7 +9,7 @@ export default function TermsAndConditions() {
       title: "1. Introduction",
       icon: <Scale className="w-5 h-5" />,
       content: "Welcome to our eCommerce platform. By accessing or using our website, you agree to be bound by these terms. If you disagree with any part of the terms, then you may not access the service."
-    },
+    
     {
       title: "2. Intellectual Property",
       icon: <ShieldCheck className="w-5 h-5" />,

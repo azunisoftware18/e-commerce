@@ -15,9 +15,11 @@ export const useCreateProduct = () => {
       formData.append("name", data.name);
       formData.append("description", data.description);
       formData.append("categoryid", data.categoryid);
-      formData.append("subCategoryId", data.subCategoryId);
+      formData.append("subCategoryId", data.subCategoryId || "");
       formData.append("price", data.price);
+      formData.append("mrp", data.mrp || "");
       formData.append("stock", data.stock);
+      formData.append("weightGrams", data.weightGrams);
       formData.append("status", data.status);
 
       ["frontImage", "backImage", "leftImage", "rightImage"].forEach(
@@ -61,9 +63,11 @@ export const useUpdateProduct = () => {
       formData.append("name", data.name);
       formData.append("description", data.description);
       formData.append("categoryid", data.categoryid);
-      formData.append("subCategoryId", data.subCategoryId);
+      formData.append("subCategoryId", data.subCategoryId || "");
       formData.append("price", data.price);
+      formData.append("mrp", data.mrp || "");
       formData.append("stock", data.stock);
+      formData.append("weightGrams", data.weightGrams);
       formData.append("status", data.status);
 
       if (data.frontImage) {

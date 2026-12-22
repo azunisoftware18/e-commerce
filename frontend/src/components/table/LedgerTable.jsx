@@ -60,16 +60,6 @@ export default function LedgerTable({ data = [] }) {
       },
     },
     {
-      label: "Razorpay Payment ID",
-      accessor: "razorpayPaymentId",
-      render: (v) => v || "-",
-    },
-    {
-      label: "Razorpay Order ID",
-      accessor: "razorpayOrderId",
-      render: (v) => v || "-",
-    },
-    {
       label: "Payment Mode",
       accessor: "paymentMode",
       render: (v) => (
@@ -141,8 +131,6 @@ export default function LedgerTable({ data = [] }) {
       "Customer": item.customer || "",
       "Amount": item.amount ? `₹${item.amount}` : "₹0",
       "Payment Status": item.status || "",
-      "Razorpay Payment ID": item.razorpayPaymentId || "",
-      "Razorpay Order ID": item.razorpayOrderId || "",
       "Payment Mode": item.paymentMode || "",
     }));
   }, []);
@@ -169,8 +157,6 @@ export default function LedgerTable({ data = [] }) {
           { wch: 25 },  // Customer
           { wch: 15 },  // Amount
           { wch: 15 },  // Payment Status
-          { wch: 25 },  // Razorpay Payment ID
-          { wch: 25 },  // Razorpay Order ID
           { wch: 15 },  // Payment Mode
         ];
         ws["!cols"] = colWidths;

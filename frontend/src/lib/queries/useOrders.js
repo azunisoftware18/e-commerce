@@ -9,11 +9,12 @@ export const useOrders = () => {
     queryKey: ["orders"],
     queryFn: async () => {
       const res = await api.get("/order/get-orders");
-
-      return res?.data?.data || [];
+      const orders = res?.data?.data;
+      if (!Array.isArray(orders)) {
+        throw new Error("The orders response was invalid.");
+      }
+      return orders;
     },
-    // An expired or missing login cookie cannot succeed on retry. Let the
-    // protected page return the customer to sign-in immediately instead.
     retry: (failureCount, error) =>
       error?.response?.status !== 401 && failureCount < 2,
   });
