@@ -15,15 +15,38 @@ import {
   Clock,
   ExternalLink,
   ImageIcon,
+  RefreshCw,
 } from "lucide-react";
 import { useOrder } from "@/lib/queries/useOrders";
 import AuthGuard from "@/components/common/AuthGuard";
+import api from "@/lib/api";
 
 export default function OrderDetailsPage({ params }) {
   const router = useRouter();
   const { id: orderId } = React.use(params);
   const { data: order, isLoading, isError } = useOrder(orderId);
   const [imageErrors, setImageErrors] = useState({});
+  const [trackingData, setTrackingData] = useState(null);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingError, setTrackingError] = useState("");
+
+  const fetchTracking = async () => {
+    if (!order?.trackingId) return;
+    setTrackingLoading(true);
+    setTrackingError("");
+    try {
+      const response = await api.get(`/delhivery/customer-orders/${order.id}/tracking`);
+      setTrackingData(response.data?.data || null);
+    } catch (error) {
+      setTrackingError(error.response?.data?.message || "Tracking details are not available yet.");
+    } finally {
+      setTrackingLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (order?.trackingId) fetchTracking();
+  }, [order?.id, order?.trackingId]);
 
   // Helper function to get image URL
   const getImageUrl = (image) => {
@@ -79,6 +102,13 @@ export default function OrderDetailsPage({ params }) {
   };
 
   const currentStatusIdx = getStatusIndex(order?.status);
+  const trackingShipment = trackingData?.ShipmentData?.[0];
+  const liveTrackingStatus = trackingShipment?.Status?.Status || trackingShipment?.Status || "";
+  const trackingScans = Array.isArray(trackingShipment?.Scans)
+    ? trackingShipment.Scans
+    : Array.isArray(trackingShipment?.ScansDetail)
+      ? trackingShipment.ScansDetail
+      : [];
 
   const trackingSteps = [
     { label: "Order Placed", date: formatDate(order?.createdAt) },
@@ -419,6 +449,43 @@ export default function OrderDetailsPage({ params }) {
                         <span className="font-bold text-slate-900">
                           {order.courierName}
                         </span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={fetchTracking}
+                      disabled={trackingLoading}
+                      className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#2A4150] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#1a2f3a] disabled:opacity-60"
+                    >
+                      <RefreshCw size={14} className={trackingLoading ? "animate-spin" : ""} />
+                      {trackingLoading ? "Loading tracking..." : "Track live shipment"}
+                    </button>
+                    {trackingError && (
+                      <p className="text-xs font-medium text-amber-600">{trackingError}</p>
+                    )}
+                    {liveTrackingStatus && (
+                      <div className="rounded-xl border border-blue-100 bg-blue-50 p-3">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-blue-600">Live status</p>
+                        <p className="mt-1 text-sm font-bold text-slate-800">{liveTrackingStatus}</p>
+                      </div>
+                    )}
+                    {trackingScans.length > 0 && (
+                      <div className="border-t border-slate-100 pt-3">
+                        <p className="mb-2 text-[10px] font-black uppercase tracking-widest text-slate-400">Tracking history</p>
+                        <div className="space-y-3">
+                          {trackingScans.slice(0, 8).map((scan, index) => {
+                            const detail = scan?.ScanDetail || scan;
+                            return (
+                              <div key={`${detail?.ScanDateTime || index}-${index}`} className="flex gap-3 text-xs">
+                                <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#2A4150]" />
+                                <div>
+                                  <p className="font-bold text-slate-700">{detail?.Scan || detail?.Status || "Shipment update"}</p>
+                                  <p className="text-slate-400">{detail?.ScannedLocation || detail?.Location || ""}{detail?.ScanDateTime ? ` • ${detail.ScanDateTime}` : ""}</p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>

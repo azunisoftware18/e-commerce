@@ -34,6 +34,7 @@ import {
   useRemoveWishlistItem,
 } from "@/lib/mutations/useWishlist";
 import toast from "react-hot-toast";
+import { ProductDelivery } from "@/components/common/DeliveryEstimate";
 
 // 1. Poppins font configured only for this page
 const poppins = Poppins({
@@ -426,6 +427,7 @@ export default function ViewProductPage() {
               </p>
             </div>
 
+            <ProductDelivery />
             <section className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/50 p-5 md:p-6">
               <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
                 <Zap size={17} className="text-amber-500 fill-amber-500" />

@@ -172,6 +172,21 @@ const getApiConfig = () => {
   };
 };
 
+export const getExpectedTat = async ({ origin, destination, mode, pickup, productType }) => {
+  const { baseURL, headers, timeout } = getApiConfig();
+  const { data } = await axios.get(`${baseURL}/api/dc/expected_tat`, {
+    headers, timeout,
+    params: {
+      origin_pin: origin,
+      destination_pin: destination,
+      mot: mode === "Express" ? "E" : "S",
+      expected_pickup_date: pickup,
+      ...(productType && { pdt: productType }),
+    },
+  });
+  return data;
+};
+
 export const getDelhiveryShippingCost = async (params) => {
   const costToken = process.env.DELHIVERY_COST_TOKEN?.trim();
   const { apiToken, baseURL: sharedBaseURL } = getDelhiveryConfig();
@@ -248,6 +263,23 @@ export const createDelhiveryShipment = async (shipment, pickupLocation) => {
   return response.data;
 };
 
+export const updateDelhiveryShipment = async (shipment) => {
+  const { baseURL, timeout, headers } = getApiConfig();
+  const response = await axios.post(
+    `${baseURL}/api/p/edit`,
+    shipment,
+    {
+      headers: {
+        ...headers,
+        "Content-Type": "application/json",
+      },
+      timeout,
+    },
+  );
+
+  return response.data;
+};
+
 export const generateDelhiveryShippingLabel = async (waybill) => {
   const { baseURL, timeout, headers } = getApiConfig();
   const response = await axios.get(`${baseURL}/api/p/packing_slip`, {
@@ -288,7 +320,49 @@ export const createDelhiveryPickupRequest = async (pickupRequest) => {
     pickupRequest,
     {
       headers: { ...headers, "Content-Type": "application/json" },
+      // Delhivery must be reached directly. A stale HTTP(S)_PROXY value such
+      // as 127.0.0.1:9 otherwise causes ECONNREFUSED before the request leaves
+      // the backend, which gets reported as an unknown pickup outcome.
+      proxy: false,
       timeout,
+    },
+  );
+  return response.data;
+};
+
+export const updateDelhiveryEwaybill = async (waybill, dcn, ewbn) => {
+  const { baseURL, timeout, headers } = getApiConfig();
+  const response = await axios.put(
+    `${baseURL}/api/rest/ewaybill/${encodeURIComponent(waybill)}/`,
+    { data: [{ dcn, ewbn }] },
+    { headers: { ...headers, "Content-Type": "application/json" }, timeout },
+  );
+  return response.data;
+};
+
+export const createDelhiveryNdrAction = async (actions) => {
+  const { baseURL, headers } = getApiConfig();
+  const response = await axios.post(
+    `${baseURL}/api/p/update`,
+    { data: actions },
+    {
+      headers: { ...headers, "Content-Type": "application/json" },
+      proxy: false,
+      timeout: 140000,
+    },
+  );
+  return response.data;
+};
+
+export const getDelhiveryNdrStatus = async (requestId) => {
+  const { baseURL, headers } = getApiConfig();
+  const response = await axios.get(
+    `${baseURL}/api/cmu/get_bulk_upl/${encodeURIComponent(requestId)}`,
+    {
+      headers,
+      params: { verbose: true },
+      proxy: false,
+      timeout: 100000,
     },
   );
   return response.data;
@@ -309,9 +383,13 @@ export default {
   createDelhiveryWarehouse,
   updateDelhiveryWarehouse,
   fetchDelhiveryWaybills,
+  getExpectedTat,
   getDelhiveryShippingCost,
   createDelhiveryShipment,
   generateDelhiveryShippingLabel,
   createDelhiveryPickupRequest,
+  createDelhiveryNdrAction,
+  updateDelhiveryEwaybill,
+  getDelhiveryNdrStatus,
   trackDelhiveryShipment,
 };

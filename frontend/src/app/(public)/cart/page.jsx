@@ -55,6 +55,7 @@ import { useWishlist } from '@/lib/queries/useWishlist';
 import YouMightAlsoLike from '@/components/common/YouMightAlsoLike';
 import { useRewardBalance } from '@/lib/queries/useRewards';
 import { useDeliveryPincode } from '@/lib/queries/useDeliveryPincode';
+import { DeliveryEstimate, ProductDelivery } from '@/components/common/DeliveryEstimate';
 
 const fadeInUp = {
 	initial: { opacity: 0, y: 20 },
@@ -1043,6 +1044,7 @@ const [paymentDialog, setPaymentDialog] = useState({
 											value={shipping}
 											isFree={shipping === 0}
 										/>
+										{pincode ? <DeliveryEstimate pincode={pincode} /> : !isAuthenticated && <ProductDelivery />}
 										{discount > 0 && (
 											<PriceRow
 												label="Coupon Discount"

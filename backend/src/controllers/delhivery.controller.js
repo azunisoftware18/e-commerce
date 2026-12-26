@@ -1,3 +1,4 @@
+import { checkNdrEligibility, ndrOutcome } from "../services/ndr.js";
 import { layoutShippingLabel } from "../services/labelLayout.js";
 import { orderWeightGrams, validGrams } from "../utils/shippingWeight.js";
 import {
@@ -5,13 +6,19 @@ import {
   createDelhiveryWarehouse,
   updateDelhiveryWarehouse,
   createDelhiveryPickupRequest,
+  createDelhiveryNdrAction,
+  getDelhiveryNdrStatus,
   createDelhiveryShipment,
+  updateDelhiveryShipment,
+  updateDelhiveryEwaybill,
   fetchDelhiveryWaybills,
   generateDelhiveryShippingLabel,
   getDelhiveryShippingCost,
+  getExpectedTat,
   trackDelhiveryShipment,
 } from "../services/delhivery.service.js";
 import prisma from "../db/db.js";
+import { randomUUID } from "node:crypto";
 
 const normalizeErrors = (value) => {
   if (value == null || value === "") {
@@ -24,7 +31,13 @@ const normalizeErrors = (value) => {
   );
 };
 
-const providerFailureStatuses = ["fail", "failed", "failure", "error", "rejected"];
+const providerFailureStatuses = [
+  "fail",
+  "failed",
+  "failure",
+  "error",
+  "rejected",
+];
 
 const getProviderErrors = (response) => {
   if (typeof response === "string") {
@@ -56,6 +69,11 @@ const hasPartialSaveWarning = (response) =>
 const hasInsufficientBalanceError = (response) =>
   /insufficient balance/i.test(JSON.stringify(response));
 
+const hasWarehouseAlreadyExistsError = (response, error) =>
+  /warehouse.*(already exists|already created)|((already exists|already created).*warehouse)/i.test(
+    JSON.stringify(response || error?.message || ""),
+  );
+
 const parseProviderBody = (body) => {
   if (Buffer.isBuffer(body)) {
     const text = body.toString("utf8");
@@ -70,8 +88,11 @@ const parseProviderBody = (body) => {
 
 const noLabelPackage = (result) =>
   (result?.packages_found === 0 || result?.packages_found === "0") &&
-  (result.packages === null || (Array.isArray(result.packages) && !result.packages.length)) &&
-  !result.error && !result.Error && result.success !== false;
+  (result.packages === null ||
+    (Array.isArray(result.packages) && !result.packages.length)) &&
+  !result.error &&
+  !result.Error &&
+  result.success !== false;
 
 const providerFailureResponse = (res, error, action, fallbackMessage) => {
   const providerResponse = parseProviderBody(error.response?.data);
@@ -80,7 +101,8 @@ const providerFailureResponse = (res, error, action, fallbackMessage) => {
     `Delhivery ${action} failed:`,
     providerResponse || error.message,
   );
-  const missingToken = error.message === "Delhivery API token is not configured";
+  const missingToken =
+    error.message === "Delhivery API token is not configured";
 
   return res.status(missingToken ? 503 : 502).json({
     success: false,
@@ -90,7 +112,7 @@ const providerFailureResponse = (res, error, action, fallbackMessage) => {
         providerResponse?.message ||
         providerResponse?.detail ||
         `Delhivery ${action} failed. Please try again.`,
-    details,
+    details: details.length ? details : error.code ? [`${error.code}: ${error.message}`] : [],
   });
 };
 
@@ -106,9 +128,7 @@ const hasProviderRejected = (response) => {
   return (
     errors.length > 0 ||
     providerFailureStatuses.includes(responseStatus) ||
-    packageStatuses.some((status) =>
-      providerFailureStatuses.includes(status),
-    )
+    packageStatuses.some((status) => providerFailureStatuses.includes(status))
   );
 };
 
@@ -135,6 +155,7 @@ const getOrderForShipment = (id) =>
       shipping: true,
       items: { include: { product: true } },
       delhiveryShipment: true,
+      reverseShipment: true,
     },
   });
 
@@ -186,9 +207,13 @@ const validateWarehouse = (warehouse) => {
 };
 
 const warehouseRejected = (result) =>
-  !result || typeof result !== "object" || Array.isArray(result) ||
-  result.success === false || result.status === false ||
-  Boolean(result.error) || providerFailureStatuses.includes(String(result.status).toLowerCase());
+  !result ||
+  typeof result !== "object" ||
+  Array.isArray(result) ||
+  result.success === false ||
+  result.status === false ||
+  Boolean(result.error) ||
+  providerFailureStatuses.includes(String(result.status).toLowerCase());
 
 const respondToProviderFailure = (res, result) => {
   const details = getProviderErrors(result);
@@ -248,6 +273,45 @@ const respondToProviderException = (res, error) => {
   });
 };
 
+export const expectedTat = async (req, res) => {
+  const { pincode, shippingMode = "Surface", pickupDate, productType = "" } = req.body || {};
+  const destination = String(pincode ?? "").trim();
+  const reject = (status, message) => res.status(status).json({ success: false, message });
+  if (!/^\d{6}$/.test(destination) || !["Surface", "Express"].includes(shippingMode) ||
+      typeof productType !== "string" || productType.length > 64) {
+    return reject(400, "Invalid delivery pincode, shipping mode or product type.");
+  }
+  // Delhivery expects a local pickup timestamp. Assume next-day dispatch
+  // at noon unless an admin selects a date; this does not book a pickup.
+  const now = new Date(Date.now() + 330 * 60000);
+  const today = now.toISOString().slice(0, 10);
+  const date = pickupDate ?? new Date(now.getTime() + 86400000).toISOString().slice(0, 10);
+  if (typeof date !== "string" || !isValidDateOnly(date) || date < today) {
+    return reject(400, "Choose today or a future pickup date.");
+  }
+  const time = date === today && now.getUTCHours() >= 12 ? now.toISOString().slice(11, 16) : "12:00";
+  try {
+    const warehouseId = req.params.warehouseId || process.env.DELHIVERY_DEFAULT_WAREHOUSE_ID;
+    const warehouse = warehouseId
+      ? await prisma.delhiveryWarehouse.findUnique({ where: { id: warehouseId } })
+      : await prisma.delhiveryWarehouse.findFirst({ orderBy: { createdAt: "asc" } });
+    const origin = String(warehouse?.data?.pin || "").trim();
+    if (!/^\d{6}$/.test(origin)) return reject(503, "Pickup warehouse unavailable.");
+    const result = await getExpectedTat({
+      origin, destination, mode: shippingMode, pickup: `${date} ${time}`, productType: productType.trim(),
+    });
+    const deliveryDate = result?.data?.expected_delivery_date;
+    if (!result?.success || !isValidDateOnly(deliveryDate) || deliveryDate < date) {
+      return reject(502, "Delivery date unavailable for this route.");
+    }
+    return res.status(200).json({ success: true, data: {
+      deliveryDate, pickupDate: date, shippingMode, tat: result.data.tat,
+    } });
+  } catch {
+    return reject(502, "Could not get an estimated delivery date.");
+  }
+};
+
 export const checkPincode = async (req, res) => {
   const pincode = String(req.body?.pincode || "").trim();
 
@@ -300,6 +364,39 @@ export const createWarehouse = async (req, res) => {
   try {
     result = await createDelhiveryWarehouse(warehouse);
   } catch (error) {
+    const providerResponse = parseProviderBody(error.response?.data);
+
+    // Delhivery rejects a duplicate name even when the warehouse is not yet
+    // linked in this application's local database. Save the submitted details
+    // locally so the existing Delhivery warehouse can be selected for shipping.
+    if (hasWarehouseAlreadyExistsError(providerResponse, error)) {
+      try {
+        const existingWarehouse = await prisma.delhiveryWarehouse.findFirst({
+          where: { name: warehouse.name },
+        });
+        const savedWarehouse = existingWarehouse
+          ? await prisma.delhiveryWarehouse.update({
+              where: { id: existingWarehouse.id },
+              data: { data: warehouse },
+            })
+          : await prisma.delhiveryWarehouse.create({
+              data: { name: warehouse.name, data: warehouse },
+            });
+
+        return res.status(existingWarehouse ? 200 : 201).json({
+          success: true,
+          message:
+            "This warehouse already exists in Delhivery and has been linked to the dashboard.",
+          data: savedWarehouse,
+        });
+      } catch (saveError) {
+        console.error(
+          "Could not link the existing Delhivery warehouse:",
+          saveError.message,
+        );
+      }
+    }
+
     return respondToProviderException(res, error);
   }
 
@@ -410,11 +507,17 @@ export const updateWarehouse = async (req, res) => {
 const canShip = (order) =>
   ["Pending", "Processing"].includes(order.status) &&
   (order.payment === "Paid" ||
-    (order.paymentMode === "COD" && ["Pending", "Processing"].includes(order.payment)));
+    (order.paymentMode === "COD" &&
+      ["Pending", "Processing"].includes(order.payment)));
 
 const assignWaybill = async (order, waybill) =>
   prisma.order.update({
-    where: { id: order.id, trackingId: order.trackingId, status: order.status, payment: order.payment },
+    where: {
+      id: order.id,
+      trackingId: order.trackingId,
+      status: order.status,
+      payment: order.payment,
+    },
     data: { trackingId: waybill, courierName: "Delhivery" },
     select: { id: true, trackingId: true, courierName: true },
   });
@@ -424,7 +527,13 @@ export const fetchOrderWaybill = async (req, res) => {
   try {
     order = await prisma.order.findUnique({
       where: { id: req.params.orderId },
-      select: { id: true, trackingId: true, status: true, payment: true, paymentMode: true },
+      select: {
+        id: true,
+        trackingId: true,
+        status: true,
+        payment: true,
+        paymentMode: true,
+      },
     });
   } catch (error) {
     console.error("Could not load order for Delhivery waybill:", error.message);
@@ -442,7 +551,12 @@ export const fetchOrderWaybill = async (req, res) => {
   }
 
   if (!canShip(order)) {
-    return res.status(409).json({ success: false, message: "Check order and payment status before shipping." });
+    return res
+      .status(409)
+      .json({
+        success: false,
+        message: "Check order and payment status before shipping.",
+      });
   }
   if (order.trackingId) {
     return res.status(409).json({
@@ -554,7 +668,12 @@ export const estimateOrderShippingCost = async (req, res) => {
   }
   const weightGrams = body.weightGrams ?? orderWeightGrams(order.items);
   if (!validGrams(weightGrams)) {
-    return res.status(400).json({ success: false, message: "Enter the packed weight in whole grams." });
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Enter the packed weight in whole grams.",
+      });
   }
   if (!warehouse) {
     return res.status(404).json({
@@ -573,9 +692,7 @@ export const estimateOrderShippingCost = async (req, res) => {
   }
 
   const paymentType =
-    order.paymentMode === "COD" && order.payment !== "Paid"
-      ? "COD"
-      : "Pre-paid";
+    order.paymentMode === "COD" && order.payment !== "Paid" ? "COD" : "Prepaid";
   const params = {
     md: body.shippingMode === "Express" ? "E" : "S",
     ss: shippingStatus,
@@ -629,10 +746,10 @@ export const createOrderShipment = async (req, res) => {
       }),
     ]);
   } catch (error) {
-    console.error(
-      "Could not load Delhivery shipment information:",
-      { code: error.code, message: error.message },
-    );
+    console.error("Could not load Delhivery shipment information:", {
+      code: error.code,
+      message: error.message,
+    });
     return res.status(500).json({
       success: false,
       message:
@@ -651,7 +768,12 @@ export const createOrderShipment = async (req, res) => {
   }
   const weightGrams = body.weightGrams ?? orderWeightGrams(order.items);
   if (!validGrams(weightGrams)) {
-    return res.status(400).json({ success: false, message: "Enter the packed weight in whole grams." });
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Enter the packed weight in whole grams.",
+      });
   }
   if (!warehouse) {
     return res.status(404).json({
@@ -659,21 +781,32 @@ export const createOrderShipment = async (req, res) => {
       message: "Select a registered Delhivery pickup warehouse.",
     });
   }
-  if (order.trackingId && (String(order.courierName).trim().toLowerCase() !== "delhivery" || !/^\d+$/.test(order.trackingId))) {
+  if (
+    order.trackingId &&
+    (String(order.courierName).trim().toLowerCase() !== "delhivery" ||
+      !/^\d+$/.test(order.trackingId))
+  ) {
     return res.status(400).json({
       success: false,
       message: "The order tracking ID must belong to Delhivery.",
     });
   }
   if (!canShip(order)) {
-    return res.status(409).json({ success: false, message: "Only open, paid or collectible COD orders can be shipped." });
+    return res
+      .status(409)
+      .json({
+        success: false,
+        message: "Only open, paid or collectible COD orders can be shipped.",
+      });
   }
 
   const shipping = order.shipping;
   const recipientName = [shipping?.firstName, shipping?.lastName]
     .filter(Boolean)
     .join(" ");
-  const phone = String(order.customer?.phone || "").replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
+  const phone = String(order.customer?.phone || "")
+    .replace(/\D/g, "")
+    .replace(/^91(?=\d{10}$)/, "");
   const originPin = String(warehouse.data?.pin || "");
   const destinationPin = String(shipping?.pinCode || "");
   if (
@@ -697,20 +830,25 @@ export const createOrderShipment = async (req, res) => {
 
   const warehouseData = warehouse.data || {};
   const paymentMode =
-    order.paymentMode === "COD" && order.payment !== "Paid"
-      ? "COD"
-      : "Pre-paid";
+    order.paymentMode === "COD" && order.payment !== "Paid" ? "COD" : "Prepaid";
   if (paymentMode === "COD" && !(Number(order.total) > 0)) {
-    return res.status(400).json({ success: false, message: "Invalid COD amount." });
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid COD amount." });
   }
   const prior = order.delhiveryShipment;
-  const balanceRetry = prior && ["failed", "unknown"].includes(prior.status) &&
-    hasInsufficientBalanceError(prior.providerResponse) && body.confirmBalanceRetry === true &&
-    order.trackingId && order.trackingId === prior.waybill;
+  const balanceRetry =
+    prior &&
+    ["failed", "unknown"].includes(prior.status) &&
+    hasInsufficientBalanceError(prior.providerResponse) &&
+    body.confirmBalanceRetry === true &&
+    order.trackingId &&
+    order.trackingId === prior.waybill;
   if (prior && hasPartialSaveWarning(prior.providerResponse) && !balanceRetry) {
     return res.status(409).json({
       success: false,
-      message: "Check the Delhivery wallet and verify the existing AWB before retrying.",
+      message:
+        "Check the Delhivery wallet and verify the existing AWB before retrying.",
     });
   }
   if (balanceRetry) {
@@ -722,27 +860,44 @@ export const createOrderShipment = async (req, res) => {
       ]);
       if (label.data.subarray(0, 5).toString() === "%PDF-") {
         return res.status(409).json({
-          success: false, code: "EXISTING_LABEL",
+          success: false,
+          code: "EXISTING_LABEL",
           message: "A label already exists. No new shipment was created.",
         });
       }
-      if (!noLabelPackage(parseProviderBody(label.data)) ||
-          tracking?.Success !== false || tracking?.ShipmentData?.length ||
-          !/^Data does not exists? for provided Waybill\(s\)\.?$/i.test(tracking.Error?.trim())) {
+      if (
+        !noLabelPackage(parseProviderBody(label.data)) ||
+        tracking?.Success !== false ||
+        tracking?.ShipmentData?.length ||
+        !/^Data does not exists? for provided Waybill\(s\)\.?$/i.test(
+          tracking.Error?.trim(),
+        )
+      ) {
         return res.status(409).json({
           success: false,
-          message: "Could not rule out an existing shipment. Check the AWB in Delhivery. No booking submitted.",
+          message:
+            "Could not rule out an existing shipment. Check the AWB in Delhivery. No booking submitted.",
         });
       }
     } catch (error) {
-      return providerFailureResponse(res, error, "AWB verification", "Could not verify the AWB. No booking submitted.");
+      return providerFailureResponse(
+        res,
+        error,
+        "AWB verification",
+        "Could not verify the AWB. No booking submitted.",
+      );
     }
   }
   if (!prior || prior.status === "failed" || balanceRetry) {
     try {
       const coverage = await checkPincodeServiceability(destinationPin);
       if (!(paymentMode === "COD" ? coverage.cod : coverage.prepaid)) {
-        return res.status(422).json({ success: false, message: "Delivery unavailable for this pincode and payment mode." });
+        return res
+          .status(422)
+          .json({
+            success: false,
+            message: "Delivery unavailable for this pincode and payment mode.",
+          });
       }
       if (!order.trackingId && !order.delhiveryShipment) {
         const [waybill] = await fetchDelhiveryWaybills(1);
@@ -750,13 +905,27 @@ export const createOrderShipment = async (req, res) => {
       }
     } catch (error) {
       if (error.code === "P2025") {
-        return res.status(409).json({ success: false, message: "Order changed. Refresh before shipping." });
+        return res
+          .status(409)
+          .json({
+            success: false,
+            message: "Order changed. Refresh before shipping.",
+          });
       }
       return providerFailureResponse(res, error, "shipment preparation");
     }
   }
-  if (!order.trackingId || (order.delhiveryShipment && order.trackingId !== order.delhiveryShipment.waybill)) {
-    return res.status(409).json({ success: false, message: "Check the existing shipment waybill before retrying." });
+  if (
+    !order.trackingId ||
+    (order.delhiveryShipment &&
+      order.trackingId !== order.delhiveryShipment.waybill)
+  ) {
+    return res
+      .status(409)
+      .json({
+        success: false,
+        message: "Check the existing shipment waybill before retrying.",
+      });
   }
   const shipment = {
     name: recipientName,
@@ -802,15 +971,19 @@ export const createOrderShipment = async (req, res) => {
         success: false,
         message:
           existing.status === "manifested"
-              ? "This order already has a Delhivery shipment."
-              : "Shipment creation has an unresolved status. Check Delhivery before retrying.",
+            ? "This order already has a Delhivery shipment."
+            : "Shipment creation has an unresolved status. Check Delhivery before retrying.",
         data: existing,
       });
     }
 
     if (existing) {
       const claim = await prisma.delhiveryShipment.updateMany({
-        where: { id: existing.id, status: existing.status, updatedAt: existing.updatedAt },
+        where: {
+          id: existing.id,
+          status: existing.status,
+          updatedAt: existing.updatedAt,
+        },
         data: {
           warehouseId: body.warehouseId,
           waybill: order.trackingId,
@@ -941,7 +1114,11 @@ export const createOrderShipment = async (req, res) => {
         data: { status: "manifested", providerResponse: providerResult },
       }),
       prisma.order.update({
-        where: { id: order.id, status: order.status, trackingId: order.trackingId },
+        where: {
+          id: order.id,
+          status: order.status,
+          trackingId: order.trackingId,
+        },
         data: { status: "Shipped", courierName: "Delhivery" },
       }),
     ]);
@@ -963,14 +1140,359 @@ export const createOrderShipment = async (req, res) => {
   }
 };
 
+export const createReverseShipment = async (req, res) => {
+  const body = req.body || {};
+  if (!body.warehouseId) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Select a return warehouse." });
+  }
+
+  let order;
+  let warehouse;
+  try {
+    [order, warehouse] = await Promise.all([
+      getOrderForShipment(req.params.orderId),
+      prisma.delhiveryWarehouse.findUnique({ where: { id: body.warehouseId } }),
+    ]);
+  } catch (error) {
+    return res
+      .status(500)
+      .json({
+        success: false,
+        message: "Could not load reverse shipment details.",
+      });
+  }
+
+  if (!order)
+    return res
+      .status(404)
+      .json({ success: false, message: "Order not found." });
+  if (!warehouse)
+    return res
+      .status(404)
+      .json({ success: false, message: "Return warehouse not found." });
+  if (order.reverseShipment) {
+    return res.status(409).json({
+      success: false,
+      message: "A reverse shipment already exists for this order.",
+      data: order.reverseShipment,
+    });
+  }
+
+  const weightGrams = body.weightGrams ?? orderWeightGrams(order.items);
+  if (!validGrams(weightGrams)) {
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Enter the packed reverse-shipment weight in whole grams.",
+      });
+  }
+
+  const shipping = order.shipping;
+  const warehouseData = warehouse.data || {};
+  const recipientName = [shipping?.firstName, shipping?.lastName]
+    .filter(Boolean)
+    .join(" ");
+  const phone = String(order.customer?.phone || "")
+    .replace(/\D/g, "")
+    .replace(/^91(?=\d{10}$)/, "");
+  const returnPin = String(warehouseData.return_pin || warehouseData.pin || "");
+  if (
+    !recipientName ||
+    !shipping?.address ||
+    !/^\d{10}$/.test(phone) ||
+    !/^\d{6}$/.test(returnPin)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message:
+        "The order and warehouse need a valid customer address, phone, and return pincode.",
+    });
+  }
+
+  let waybill;
+  try {
+    [waybill] = await fetchDelhiveryWaybills(1);
+  } catch (error) {
+    return providerFailureResponse(res, error, "reverse waybill fetch");
+  }
+
+  const shipment = {
+    name: recipientName,
+    add: shipping.address,
+    pin: String(shipping.pinCode),
+    city: shipping.city,
+    state: shipping.state,
+    country: "India",
+    phone,
+    order: `${order.id}-RETURN`,
+    payment_mode: "Pickup",
+    return_name: warehouseData.name || warehouse.name,
+    return_add: warehouseData.return_address || warehouseData.address || "",
+    return_pin: returnPin,
+    return_city: warehouseData.return_city || warehouseData.city || "",
+    return_state: warehouseData.return_state || warehouseData.state || "",
+    return_country: warehouseData.return_country || "India",
+    return_phone: warehouseData.phone || "",
+    products_desc: order.items
+      .map((item) => `${item.product?.name || "Product"} x ${item.quantity}`)
+      .join(", "),
+    quantity: String(
+      order.items.reduce((total, item) => total + item.quantity, 0),
+    ),
+    total_amount: String(order.total),
+    waybill,
+    weight: String(Number(weightGrams)),
+    shipping_mode: body.shippingMode === "Express" ? "Express" : "Surface",
+  };
+
+  try {
+    const providerResult = await createDelhiveryShipment(
+      shipment,
+      warehouse.name,
+    );
+    if (
+      hasProviderRejected(providerResult) ||
+      !hasShipmentManifested(providerResult)
+    ) {
+      return res.status(502).json({
+        success: false,
+        message: "Delhivery rejected the reverse shipment.",
+        details: getProviderErrors(providerResult),
+        data: providerResult,
+      });
+    }
+
+    const savedShipment = await prisma.delhiveryReverseShipment.create({
+      data: {
+        orderId: order.id,
+        warehouseId: warehouse.id,
+        waybill,
+        weightGrams: Number(weightGrams),
+        shippingMode: shipment.shipping_mode,
+        status: "manifested",
+        providerResponse: providerResult,
+      },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Reverse shipment created successfully.",
+      data: { shipment: savedShipment, providerResponse: providerResult },
+    });
+  } catch (error) {
+    return providerFailureResponse(res, error, "reverse shipment creation");
+  }
+};
+
+export const cancelOrderShipment = async (order, reason, res) => {
+  const shipment = order.delhiveryShipment;
+  const waybill = String(order.trackingId || "").trim();
+  const reject = (code, message) => res.status(code).json({ success: false, message });
+  if (shipment?.status === "cancelled" && order.status === "Cancelled") {
+    return res.status(200).json({ success: true, message: "Shipment already cancelled." });
+  }
+  if (shipment?.status !== "manifested" || shipment.waybill !== waybill ||
+      !/^\d+$/.test(waybill) || order.status === "Delivered") {
+    return reject(409, "This order has no matching active Delhivery shipment eligible for cancellation.");
+  }
+  let result;
+  try {
+    result = await updateDelhiveryShipment({ waybill, cancellation: "true" });
+  } catch (error) {
+    const detail = error.response?.data;
+    return reject(502, detail?.message || detail?.remark || detail?.rmk ||
+      "Cancellation not confirmed. Check Delhivery tracking before retrying.");
+  }
+  const status = String(result?.status ?? "").trim().toLowerCase();
+  const confirmed = result?.success === true || result?.status === true ||
+    ["success", "successful", "cancelled", "canceled"].includes(status);
+  if (!confirmed || result?.success === false || result?.status === false ||
+      providerFailureStatuses.includes(status) || result?.error || result?.errors?.length) {
+    const detail = [result?.message, result?.remark, result?.rmk, result?.msg, ...getProviderErrors(result)]
+      .find(value => typeof value === "string" && value.trim());
+    return reject(422, detail || "Delhivery did not confirm cancellation. Check the current shipment status.");
+  }
+  try {
+    await prisma.$transaction([
+      prisma.delhiveryShipment.update({
+        where: { id: shipment.id, waybill, status: "manifested" },
+        data: { status: "cancelled", providerResponse: result },
+      }),
+      prisma.order.update({
+        where: { id: order.id, trackingId: waybill, status: order.status },
+        data: { status: "Cancelled", cancelReason: reason || "Cancelled by admin via Delhivery" },
+      }),
+    ]);
+  } catch {
+    return reject(500, "Delhivery accepted cancellation but local sync failed. Check the AWB before retrying.");
+  }
+  return res.status(200).json({ success: true, message: "Order and Delhivery shipment cancelled." });
+};
+
+export const updateOrderShipment = async (req, res) => {
+  const body = req.body || {};
+  let order;
+
+  try {
+    order = await getOrderForShipment(req.params.orderId);
+  } catch (error) {
+    console.error("Could not load shipment for update:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Could not load the order shipment.",
+    });
+  }
+
+  if (!order) {
+    return res
+      .status(404)
+      .json({ success: false, message: "Order not found." });
+  }
+
+  const waybill = String(order.trackingId || "").trim();
+  if (
+    !waybill ||
+    !/^\d+$/.test(waybill) ||
+    String(order.courierName || "")
+      .trim()
+      .toLowerCase() !== "delhivery"
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "This order does not have a valid Delhivery waybill.",
+    });
+  }
+
+  if (body.cancel === true) return cancelOrderShipment(order, body.cancelReason, res);
+  if (order.delhiveryShipment?.status === "cancelled") {
+    return res.status(409).json({ success: false, message: "Cannot edit a cancelled shipment." });
+  }
+  const weight =
+    body.weightGrams ?? body.gm ?? order.delhiveryShipment?.weightGrams;
+  if (!Number.isFinite(Number(weight)) || Number(weight) <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: "Enter a valid shipment weight in grams.",
+    });
+  }
+
+  const shipping = order.shipping;
+  const phone = String(body.phone || order.customer?.phone || "")
+    .replace(/\D/g, "")
+    .replace(/^91(?=\d{10}$)/, "");
+  const updatePayload = {
+    waybill,
+    gm: Number(weight),
+  };
+
+  const name =
+    body.name ||
+    [shipping?.firstName, shipping?.lastName].filter(Boolean).join(" ");
+  const address = body.add || shipping?.address;
+  const productsDescription =
+    body.products_desc ||
+    order.items
+      .map((item) => `${item.product?.name || "Product"} x ${item.quantity}`)
+      .join(", ");
+  if (name) updatePayload.name = name;
+  if (phone) updatePayload.phone = phone;
+  if (address) updatePayload.add = address;
+  if (productsDescription) updatePayload.products_desc = productsDescription;
+
+  if (body.paymentMode) {
+    const paymentMode =
+      String(body.paymentMode).toLowerCase() === "cod" ? "COD" : "Prepaid";
+    updatePayload.pt = paymentMode;
+    if (paymentMode === "COD") {
+      const codAmount = Number(body.codAmount ?? order.total);
+      if (!Number.isFinite(codAmount) || codAmount <= 0) {
+        return res
+          .status(400)
+          .json({ success: false, message: "Enter a valid COD amount." });
+      }
+      updatePayload.cod = codAmount;
+    }
+  }
+
+  const dimensions = ["shipment_height", "shipment_width", "shipment_length"];
+  for (const field of dimensions) {
+    if (body[field] !== undefined && body[field] !== "") {
+      const value = Number(body[field]);
+      if (!Number.isFinite(value) || value <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: `${field} must be a positive number.`,
+        });
+      }
+      updatePayload[field] = value;
+    }
+  }
+
+  try {
+    const providerResult = await updateDelhiveryShipment(updatePayload);
+    if (hasProviderRejected(providerResult)) {
+      return res.status(502).json({
+        success: false,
+        message: "Delhivery rejected the shipment update.",
+        details: getProviderErrors(providerResult),
+        data: providerResult,
+      });
+    }
+
+    const savedShipment = order.delhiveryShipment
+      ? await prisma.delhiveryShipment.update({
+          where: { id: order.delhiveryShipment.id },
+          data: {
+            weightGrams: Number(weight),
+            ...(updatePayload.shipment_height !== undefined
+              ? { heightCm: updatePayload.shipment_height }
+              : {}),
+            ...(updatePayload.shipment_width !== undefined
+              ? { breadthCm: updatePayload.shipment_width }
+              : {}),
+            ...(updatePayload.shipment_length !== undefined
+              ? { lengthCm: updatePayload.shipment_length }
+              : {}),
+            providerResponse: providerResult,
+          },
+        })
+      : null;
+
+    if (updatePayload.pt) {
+      await prisma.order.update({
+        where: { id: order.id },
+        data: {
+          paymentMode: updatePayload.pt === "COD" ? "COD" : "ONLINE",
+        },
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Delhivery shipment updated successfully.",
+      data: { shipment: savedShipment, providerResponse: providerResult },
+    });
+  } catch (error) {
+    return providerFailureResponse(res, error, "shipment update");
+  }
+};
+
 export const downloadOrderShippingLabel = async (req, res) => {
   let order;
   try {
     order = await prisma.order.findUnique({
       where: { id: req.params.orderId },
       select: {
-        id: true, trackingId: true, courierName: true, status: true,
-        delhiveryShipment: { select: { status: true, providerResponse: true, waybill: true } },
+        id: true,
+        trackingId: true,
+        courierName: true,
+        status: true,
+        delhiveryShipment: {
+          select: { status: true, providerResponse: true, waybill: true },
+        },
       },
     });
   } catch (error) {
@@ -1003,7 +1525,11 @@ export const downloadOrderShippingLabel = async (req, res) => {
       message: "The order does not have a valid Delhivery AWB number.",
     });
   }
-  if (String(order.courierName || "").trim().toLowerCase() !== "delhivery") {
+  if (
+    String(order.courierName || "")
+      .trim()
+      .toLowerCase() !== "delhivery"
+  ) {
     return res.status(400).json({
       success: false,
       message: "This order does not have a Delhivery waybill.",
@@ -1011,19 +1537,27 @@ export const downloadOrderShippingLabel = async (req, res) => {
   }
 
   try {
-    if (order.delhiveryShipment && order.delhiveryShipment.waybill !== waybill) {
-      return res.status(409).json({ success: false, message: "The AWB does not match this shipment." });
+    if (
+      order.delhiveryShipment &&
+      order.delhiveryShipment.waybill !== waybill
+    ) {
+      return res
+        .status(409)
+        .json({
+          success: false,
+          message: "The AWB does not match this shipment.",
+        });
     }
     const label = await generateDelhiveryShippingLabel(waybill);
-    if (
-      label.data.subarray(0, 5).toString("utf8") === "%PDF-"
-    ) {
+    if (label.data.subarray(0, 5).toString("utf8") === "%PDF-") {
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
         `attachment; filename=delhivery-label-${waybill}.pdf`,
       );
-      return res.status(200).send(await layoutShippingLabel(label.data, order.id));
+      return res
+        .status(200)
+        .send(await layoutShippingLabel(label.data, order.id));
     }
 
     const providerResponse = parseProviderBody(label.data);
@@ -1043,8 +1577,9 @@ export const downloadOrderShippingLabel = async (req, res) => {
     const providerErrors = getProviderErrors(providerResponse);
     const providerMessage =
       typeof providerResponse === "object" && providerResponse
-        ? [providerResponse.message, providerResponse.detail]
-            .find((value) => typeof value === "string" && value.trim())
+        ? [providerResponse.message, providerResponse.detail].find(
+            (value) => typeof value === "string" && value.trim(),
+          )
         : null;
     const fallbackMessage =
       "Unexpected label response from Delhivery. Check the existing shipment before printing again.";
@@ -1053,7 +1588,6 @@ export const downloadOrderShippingLabel = async (req, res) => {
       message: providerMessage || providerErrors[0] || fallbackMessage,
       details: providerErrors,
       contentType: label.contentType || "unknown",
-
     });
   } catch (error) {
     return providerFailureResponse(res, error, "shipping label generation");
@@ -1098,9 +1632,91 @@ export const trackOrderShipment = async (req, res) => {
   }
 };
 
+export const trackCustomerOrderShipment = async (req, res) => {
+  let order;
+  try {
+    order = await prisma.order.findFirst({
+      where: { id: req.params.orderId, customerid: req.user.id },
+      select: { id: true, trackingId: true },
+    });
+  } catch (error) {
+    console.error("Could not load customer shipment tracking:", error.message);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not load the order." });
+  }
+
+  if (!order)
+    return res
+      .status(404)
+      .json({ success: false, message: "Order not found." });
+  if (!order.trackingId) {
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "This order does not have a waybill to track.",
+      });
+  }
+
+  try {
+    const result = await trackDelhiveryShipment(order.trackingId, order.id);
+    return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    return providerFailureResponse(res, error, "shipment tracking");
+  }
+};
+
+export const trackShipment = async (req, res) => {
+  const waybill = String(req.params.waybill || "").trim();
+  if (!/^\d+$/.test(waybill)) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Valid waybill number is required." });
+  }
+
+  try {
+    const data = await trackDelhiveryShipment(waybill);
+    if (!data?.ShipmentData?.length) {
+      return res
+        .status(404)
+        .json({
+          success: false,
+          message: "Shipment tracking details not found.",
+        });
+    }
+    return res.status(200).json({
+      success: true,
+      message: "Shipment tracking fetched successfully.",
+      data: data.ShipmentData,
+    });
+  } catch (error) {
+    return providerFailureResponse(res, error, "shipment tracking");
+  }
+};
+
+export const listPickupRequests = async (req, res) => {
+  try {
+    const requests = await prisma.delhiveryPickupRequest.findMany({
+      include: { warehouse: true },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    });
+    return res.status(200).json({ success: true, data: requests });
+  } catch (error) {
+    console.error("Could not load Delhivery pickup requests:", error.message);
+    return res
+      .status(500)
+      .json({ success: false, message: "Could not load pickup requests." });
+  }
+};
+
 export const createPickupRequest = async (req, res) => {
   const body = req.body || {};
-  const expectedPackageCount = Number(body.expectedPackageCount);
+  const requestedCount =
+    body.expectedPackageCount == null || body.expectedPackageCount === ""
+      ? null
+      : Number(body.expectedPackageCount);
   const validPickupTime = /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(
     String(body.pickupTime || ""),
   );
@@ -1108,8 +1724,8 @@ export const createPickupRequest = async (req, res) => {
     !body.warehouseId ||
     !isValidDateOnly(body.pickupDate) ||
     !validPickupTime ||
-    !Number.isInteger(expectedPackageCount) ||
-    expectedPackageCount < 1
+    (requestedCount !== null &&
+      (!Number.isInteger(requestedCount) || requestedCount < 1))
   ) {
     return res.status(400).json({
       success: false,
@@ -1120,15 +1736,12 @@ export const createPickupRequest = async (req, res) => {
 
   let pickupRecord;
   let warehouse;
+  let expectedPackageCount;
   try {
     warehouse = await prisma.delhiveryWarehouse.findUnique({
       where: { id: body.warehouseId },
     });
-    const weightGrams = body.weightGrams ?? orderWeightGrams(order.items);
-  if (!validGrams(weightGrams)) {
-    return res.status(400).json({ success: false, message: "Enter the packed weight in whole grams." });
-  }
-  if (!warehouse) {
+    if (!warehouse) {
       return res.status(404).json({
         success: false,
         message: "Select a registered Delhivery pickup warehouse.",
@@ -1138,6 +1751,7 @@ export const createPickupRequest = async (req, res) => {
     const readyPackageCount = await prisma.delhiveryShipment.count({
       where: { warehouseId: body.warehouseId, status: "manifested" },
     });
+    expectedPackageCount = requestedCount ?? readyPackageCount;
     if (readyPackageCount < 1 || expectedPackageCount > readyPackageCount) {
       return res.status(400).json({
         success: false,
@@ -1190,6 +1804,7 @@ export const createPickupRequest = async (req, res) => {
           pickupDate: body.pickupDate,
           pickupTime: body.pickupTime,
           expectedPackageCount,
+          providerResponse: {},
         },
       });
     }
@@ -1286,4 +1901,221 @@ export const createPickupRequest = async (req, res) => {
         "Delhivery accepted the pickup request but local state could not be updated. Do not retry; verify it in Delhivery.",
     });
   }
+};
+
+export const updateOrderEwaybill = async (req, res) => {
+  const { dcn, ewbn, waybill } = req.body || {};
+  const reject = (status, message) => res.status(status).json({ success: false, message });
+  if (typeof dcn !== "string" || !dcn.trim() || dcn.length > 255 ||
+      typeof ewbn !== "string" || !/^\d{12}$/.test(ewbn.trim())) {
+    return reject(400, "Enter an invoice number and a 12-digit e-way bill number.");
+  }
+  let order;
+  try {
+    const shipment = { select: { waybill: true, status: true } };
+    order = await prisma.order.findUnique({
+      where: { id: req.params.orderId },
+      select: { total: true, delhiveryShipment: shipment, reverseShipment: shipment },
+    });
+  } catch {
+    return reject(500, "Could not load the shipment. No update was sent.");
+  }
+  if (!order) return reject(404, "Order not found.");
+  if (!(Number(order.total) > 50000)) {
+    return reject(400, "E-way bill updates are for shipments above ₹50,000.");
+  }
+  const target = waybill ?? order.delhiveryShipment?.waybill;
+  const shipment = [order.delhiveryShipment, order.reverseShipment].find(
+    item => item?.status === "manifested" && item.waybill === target,
+  );
+  if (!shipment || !/^\d+$/.test(target)) {
+    return reject(409, "Select a confirmed Delhivery AWB belonging to this order.");
+  }
+  try {
+    const result = await updateDelhiveryEwaybill(shipment.waybill, dcn.trim(), ewbn.trim());
+    const status = String(result?.status ?? "").toLowerCase();
+    if (result?.success === false || result?.status === false || result?.error ||
+        providerFailureStatuses.includes(status)) {
+      return reject(422, result?.message || result?.remark || "Delhivery rejected the e-way bill.");
+    }
+    if (result?.success !== true && result?.status !== true &&
+        !["success", "updated", "successful", "ok"].includes(status)) {
+      return reject(502, "Update not confirmed. Check the e-way bill in Delhivery before retrying.");
+    }
+    return res.status(200).json({
+      success: true, message: "E-way bill updated in Delhivery.", data: { waybill: target },
+    });
+  } catch (error) {
+    return providerFailureResponse(res, error, "e-way bill update");
+  }
+};
+
+const NDR_ACTIONS = new Set(["RE-ATTEMPT", "PICKUP_RESCHEDULE"]);
+
+export const listNdrActions = async (req, res) => {
+  try {
+    const actions = await prisma.$queryRawUnsafe(
+      "SELECT id, waybill, action, requestId, status, createdAt, updatedAt FROM delhivery_ndr_action ORDER BY createdAt DESC LIMIT 50",
+    );
+    return res.status(200).json({ success: true, data: actions });
+  } catch (error) {
+    console.error("Could not load Delhivery NDR actions:", error.message);
+    return res.status(500).json({ success: false, message: "Could not load NDR actions." });
+  }
+};
+
+const normalizeNdrActions = (body) => {
+  const input = Array.isArray(body?.data)
+    ? body.data
+    : body?.waybill
+      ? [{ waybill: body.waybill, act: body.act || body.action }]
+      : [];
+
+  return input.map((item) => ({
+    waybill: String(item?.waybill || "").trim(),
+    act: String(item?.act || item?.action || "")
+      .trim()
+      .toUpperCase(),
+  }));
+};
+
+export const createNdrAction = async (req, res) => {
+  const actions = normalizeNdrActions(req.body);
+  const invalid = actions.find(
+    (item) => !/^\d+$/.test(item.waybill) || !NDR_ACTIONS.has(item.act),
+  );
+
+  if (!actions.length || actions.length > 50 || invalid) {
+    return res.status(400).json({
+      success: false,
+      message:
+        "Provide up to 50 valid waybills with action RE-ATTEMPT or PICKUP_RESCHEDULE.",
+      allowedActions: [...NDR_ACTIONS],
+    });
+  }
+
+  const waybills = actions.map(item => item.waybill);
+  if (new Set(waybills).size !== actions.length) {
+    return res.status(400).json({ success: false, message: "Include each AWB only once." });
+  }
+  let tracking;
+  try {
+    tracking = await trackDelhiveryShipment(waybills.join(","));
+  } catch (error) {
+    return providerFailureResponse(res, error, "NDR eligibility check");
+  }
+  const issues = actions.map(item => ({
+    waybill: item.waybill, message: checkNdrEligibility(tracking, item),
+  })).filter(item => item.message);
+  if (issues.length) {
+    return res.status(422).json({
+      success: false, issues,
+      message: issues.map(item => item.waybill + ": " + item.message).join(" "),
+    });
+  }
+
+  let providerResult;
+  try {
+    providerResult = await createDelhiveryNdrAction(actions);
+  } catch (error) {
+    if (!error.response && ["ECONNABORTED", "ETIMEDOUT", "ECONNRESET"].includes(error.code)) {
+      return res.status(504).json({ success: false, message: "Submission outcome unknown. Check Delhivery One before submitting again." });
+    }
+    return providerFailureResponse(res, error, "NDR action");
+  }
+
+  const requestId = String(
+    providerResult?.request_id || providerResult?.requestId || providerResult?.upl_id || providerResult?.data?.request_id || "",
+  ).trim();
+  if (!/^UPL[\w-]+$/i.test(requestId) || providerResult?.success === false) {
+    return res.status(502).json({
+      success: false,
+      message: providerResult?.message || providerResult?.remark || "Delhivery did not return an NDR request ID.",
+      data: providerResult,
+    });
+  }
+
+  try {
+    const providerJson = JSON.stringify(providerResult);
+    const savedActions = actions.map((item) => ({
+      id: randomUUID(),
+      waybill: item.waybill,
+      action: item.act,
+      requestId,
+      status: "submitted",
+    }));
+    await prisma.$transaction(async (tx) => {
+      for (const item of savedActions) {
+        await tx.$executeRawUnsafe(
+          "INSERT INTO delhivery_ndr_action (id, waybill, action, requestId, status, providerResponse, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, NOW(3), NOW(3))",
+          item.id,
+          item.waybill,
+          item.action,
+          item.requestId,
+          item.status,
+          providerJson,
+        );
+      }
+    });
+    return res.status(202).json({
+      success: true,
+      message: "NDR request submitted. Awaiting Delhivery confirmation.",
+      data: { requestId, actions: savedActions, providerResponse: providerResult },
+    });
+  } catch (error) {
+    console.error("Could not save Delhivery NDR action:", error.message);
+    return res.status(500).json({
+      success: false,
+      message:
+        "Delhivery accepted the NDR action, but it could not be saved locally. Do not retry; check the UPL status.",
+      data: { requestId, providerResponse: providerResult },
+    });
+  }
+};
+
+export const getNdrStatus = async (req, res) => {
+  const requestId = String(req.params.requestId || "").trim();
+  if (!/^UPL[\w-]+$/i.test(requestId)) {
+    return res.status(400).json({ success: false, message: "Valid UPL request ID is required." });
+  }
+
+  let providerResult;
+  try {
+    providerResult = await getDelhiveryNdrStatus(requestId);
+  } catch (error) {
+    if ([400, 404].includes(error.response?.status)) {
+      return res.status(404).json({ success: false, message: "UPL not found. Check the ID and Delhivery account or environment." });
+    }
+    return providerFailureResponse(res, error, "NDR status");
+  }
+
+  if (!providerResult || (providerResult.request_id && providerResult.request_id !== requestId) ||
+      (!providerResult.status && !providerResult.failed_wbns && !providerResult.success_wbns)) {
+    return res.status(502).json({ success: false, message: "Invalid Delhivery UPL response. Check the request ID." });
+  }
+  const { status, failed, completed, failureReason } = ndrOutcome(providerResult);
+
+  try {
+    const data = { providerResponse: providerResult };
+    const operations = [prisma.delhiveryNdrAction.updateMany({
+      where: { requestId, status: { in: ["submitted", "pending"] } },
+      data: { ...data, status: status === "partial" ? "pending" : status },
+    })];
+    for (const [state, list] of [["completed", completed], ["failed", failed]]) {
+      if (list.length) operations.push(prisma.delhiveryNdrAction.updateMany({
+        where: { requestId, waybill: { in: list } }, data: { ...data, status: state },
+      }));
+    }
+    await prisma.$transaction(operations);
+  } catch (error) {
+    console.error("Could not update Delhivery NDR status:", error.message);
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: failureReason
+      ? `NDR status: ${status}. ${failureReason}`
+      : `NDR status: ${status}.`,
+    data: { requestId, status, failed, completed, failureReason, providerResponse: providerResult },
+  });
 };

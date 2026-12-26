@@ -139,6 +139,7 @@ model Order {
   merchantOrderId    String?             @map("merchant_order_id")
   bankReferenceId    String?             @map("bank_reference_id")
   delhiveryShipment  DelhiveryShipment?
+  reverseShipment    DelhiveryReverseShipment?
 
   @@index([createdby], map: "Order_createdby_fkey")
   @@index([customerid], map: "Order_customerid_fkey")
@@ -361,6 +362,8 @@ model DelhiveryWarehouse {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   shipments DelhiveryShipment[]
+  reverseShipments DelhiveryReverseShipment[]
+  pickupRequests DelhiveryPickupRequest[]
 
   @@index([name])
   @@map("delhivery_warehouse")
@@ -385,6 +388,59 @@ model DelhiveryShipment {
 
   @@index([warehouseId])
   @@map("delhivery_shipment")
+}
+
+model DelhiveryReverseShipment {
+  id               String              @id @default(uuid())
+  orderId          String              @unique
+  warehouseId      String
+  waybill          String              @unique
+  weightGrams      Int
+  lengthCm         Float?
+  breadthCm        Float?
+  heightCm         Float?
+  shippingMode     String              @default("Surface")
+  status           String              @default("manifesting")
+  providerResponse Json
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  order            Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  warehouse        DelhiveryWarehouse  @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([warehouseId])
+  @@map("delhivery_reverse_shipment")
+}
+
+model DelhiveryPickupRequest {
+  id                   String   @id @default(uuid())
+  warehouseId          String
+  pickupDate           String
+  pickupTime           String
+  expectedPackageCount Int
+  status               String   @default("creating")
+  providerResponse     Json     @default("{}")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  warehouse            DelhiveryWarehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@unique([warehouseId, pickupDate])
+  @@index([warehouseId])
+  @@map("delhivery_pickup_request")
+}
+
+model DelhiveryNdrAction {
+  id               String   @id @default(uuid())
+  waybill          String
+  action           String
+  requestId        String?
+  status           String   @default("submitted")
+  providerResponse Json     @default("{}")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([waybill])
+  @@index([requestId])
+  @@map("delhivery_ndr_action")
 }
 
 enum RewardType {

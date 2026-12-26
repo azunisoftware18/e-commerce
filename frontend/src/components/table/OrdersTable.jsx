@@ -20,6 +20,7 @@ import { useUpdateOrder } from "@/lib/mutations/useOrders";
 
 import api from "@/lib/api";
 import toast from "react-hot-toast";
+import { ShipmentEstimate } from "@/components/common/DeliveryEstimate";
 import ConfirmationDialog from "../common/ConfirmationDialog";
 
 import {
@@ -32,6 +33,8 @@ import {
   Square,
   X,
   Printer,
+  Pencil,
+  MoreHorizontal,
 } from "lucide-react";
 
 import Link from "next/link";
@@ -74,6 +77,64 @@ const getEstimateTax = (taxData, taxCode) => {
 
 const packageKey = (order) =>
   order.items?.map(({ productid, quantity }) => productid + ":" + quantity).sort().join("|");
+
+function EwaybillDialog({ order, close }) {
+  const dialog = React.useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const shipments = [order.delhiveryShipment, order.reverseShipment]
+    .filter(item => item?.status === "manifested");
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (saving) return;
+    const payload = Object.fromEntries(new FormData(event.currentTarget));
+    setSaving(true);
+    setError("");
+    try {
+      const response = await api.put(`/delhivery/orders/${order.id}/ewaybill`, payload);
+      toast.success(response.data.message);
+      close();
+    } catch (err) {
+      setError(err.response?.data?.message || "Update not confirmed. Check Delhivery before retrying.");
+      setSaving(false);
+    }
+  }
+
+  const field = "mt-1.5 block w-full rounded-lg border border-slate-300 bg-white p-2.5 font-normal";
+  return (
+    <dialog ref={dialog} aria-labelledby="ewb-title" className="m-auto w-[92%] max-w-md rounded-2xl p-6 text-sm text-slate-800 shadow-xl backdrop:bg-slate-950/50"
+      onCancel={event => saving ? event.preventDefault() : close()}>
+      <h2 id="ewb-title" className="text-lg font-bold">Update E-Way Bill</h2>
+      <p className="mt-1 text-slate-500">Delhivery applies the update based on the shipment’s current direction.</p>
+      <form onSubmit={submit} className="mt-5">
+        <fieldset disabled={saving} className="space-y-4 font-medium">
+          <label className="block">Shipment AWB
+            <select name="waybill" required className={field}>
+              {shipments.map(item => <option key={item.waybill} value={item.waybill}>
+                {item === order.reverseShipment ? "Reverse" : "Original"} · {item.waybill}
+              </option>)}
+            </select>
+          </label>
+          <label className="block">Invoice number (DCN)
+            <input className={field} required name="dcn" maxLength={255} defaultValue={order.id} />
+          </label>
+          <label className="block">E-way bill number
+            <input className={field} required name="ewbn" inputMode="numeric" pattern="[0-9]{12}" maxLength={12} placeholder="12-digit EWB number" />
+          </label>
+          {error && <p role="alert" className="text-red-700">{error}</p>}
+          <div className="flex justify-end gap-3 pt-2">
+            <button type="button" onClick={close} className="rounded-lg border px-4 py-2">Cancel</button>
+            <button className="rounded-lg bg-[#2A4150] px-4 py-2 text-white disabled:opacity-60">{saving ? "Updating..." : "Update E-Way Bill"}</button>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
+  );
+}
 
 export default function OrdersTable({ data = [] }) {
   // ==============================
@@ -118,6 +179,30 @@ export default function OrdersTable({ data = [] }) {
     useState(false);
   const [shipmentWarehouseError, setShipmentWarehouseError] = useState("");
   const [isCreatingShipment, setIsCreatingShipment] = useState(false);
+  const [shipmentEditOrder, setShipmentEditOrder] = useState(null);
+  const [isUpdatingShipment, setIsUpdatingShipment] = useState(false);
+  const [shipmentEditForm, setShipmentEditForm] = useState({
+    weightGrams: "",
+    shipmentHeight: "",
+    shipmentWidth: "",
+    shipmentLength: "",
+    phone: "",
+    paymentMode: "",
+    codAmount: "",
+    name: "",
+    address: "",
+    productsDesc: "",
+    cancel: false,
+  });
+  const [reverseDialogOrder, setReverseDialogOrder] = useState(null);
+  const [reverseWarehouses, setReverseWarehouses] = useState([]);
+  const [reverseForm, setReverseForm] = useState({ warehouseId: "", weightGrams: "", shippingMode: "Surface" });
+  const [isCreatingReverseShipment, setIsCreatingReverseShipment] = useState(false);
+  const [openShipmentActionsOrderId, setOpenShipmentActionsOrderId] = useState(null);
+  const [ewaybillOrder, setEwaybillOrder] = useState(null);
+  const [trackingResult, setTrackingResult] = useState(null);
+  const [trackingOrder, setTrackingOrder] = useState(null);
+  const [isLoadingTracking, setIsLoadingTracking] = useState(false);
   const [quoteRetry, setQuoteRetry] = useState(0);
   const [shippingCostEstimate, setShippingCostEstimate] = useState(null);
   const [shippingCostError, setShippingCostError] = useState("");
@@ -275,6 +360,108 @@ export default function OrdersTable({ data = [] }) {
       );
     } finally {
       setIsLoadingShipmentWarehouses(false);
+    }
+  };
+
+  const openShipmentEdit = (order) => {
+    const shipment = order.delhiveryShipment || {};
+    setShipmentEditOrder(order);
+    setShipmentEditForm({
+      weightGrams: shipment.weightGrams || "",
+      shipmentHeight: shipment.heightCm || "",
+      shipmentWidth: shipment.breadthCm || "",
+      shipmentLength: shipment.lengthCm || "",
+      phone: order.customer?.phone || "",
+      paymentMode: order.paymentMode === "COD" && order.payment !== "Paid" ? "COD" : "Prepaid",
+      codAmount: order.paymentMode === "COD" ? order.total || "" : "",
+      name: [order.shipping?.firstName, order.shipping?.lastName].filter(Boolean).join(" "),
+      address: order.shipping?.address || "",
+      productsDesc: order.items?.map((item) => `${item.product?.name || "Product"} x ${item.quantity}`).join(", ") || "",
+      cancel: false,
+    });
+  };
+
+  const handleUpdateShipment = async (event) => {
+    event.preventDefault();
+    if (!shipmentEditOrder || isUpdatingShipment) return;
+
+    setIsUpdatingShipment(true);
+    try {
+      const response = await api.put(`/delhivery/orders/${shipmentEditOrder.id}/shipment`, shipmentEditForm.cancel ? { cancel: true } : {
+        weightGrams: shipmentEditForm.weightGrams,
+        shipment_height: shipmentEditForm.shipmentHeight,
+        shipment_width: shipmentEditForm.shipmentWidth,
+        shipment_length: shipmentEditForm.shipmentLength,
+        phone: shipmentEditForm.phone,
+        paymentMode: shipmentEditForm.paymentMode,
+        codAmount: shipmentEditForm.codAmount,
+        name: shipmentEditForm.name,
+        add: shipmentEditForm.address,
+        products_desc: shipmentEditForm.productsDesc,
+      });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      setShipmentEditOrder(null);
+      toast.success(response.data.message);
+    } catch (error) {
+      toast.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Could not update the Delhivery shipment.",
+      );
+    } finally {
+      setIsUpdatingShipment(false);
+    }
+  };
+
+  const openReverseShipment = async (order) => {
+    setReverseDialogOrder(order);
+    setReverseForm({
+      warehouseId: "",
+      weightGrams: order.delhiveryShipment?.weightGrams || order.calculatedWeightGrams || "",
+      shippingMode: order.delhiveryShipment?.shippingMode || "Surface",
+    });
+    try {
+      const response = await api.get("/delhivery/warehouses");
+      const warehouses = Array.isArray(response.data?.data) ? response.data.data : [];
+      setReverseWarehouses(warehouses);
+      if (warehouses.length === 1) {
+        setReverseForm((current) => ({ ...current, warehouseId: warehouses[0].id }));
+      }
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not load return warehouses.");
+    }
+  };
+
+  const handleCreateReverseShipment = async (event) => {
+    event.preventDefault();
+    if (!reverseDialogOrder || isCreatingReverseShipment) return;
+    setIsCreatingReverseShipment(true);
+    try {
+      await api.post(`/delhivery/orders/${reverseDialogOrder.id}/reverse-shipment`, reverseForm);
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      setReverseDialogOrder(null);
+      toast.success("Reverse shipment created successfully.");
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Could not create reverse shipment.");
+    } finally {
+      setIsCreatingReverseShipment(false);
+    }
+  };
+
+  const handleTrackShipment = async (order) => {
+    setOpenShipmentActionsOrderId(null);
+    setTrackingOrder(order);
+    setTrackingResult(null);
+    setIsLoadingTracking(true);
+    try {
+      const response = await api.get(`/delhivery/orders/${order.id}/tracking`);
+      setTrackingResult(response.data?.data || response.data);
+    } catch (error) {
+      setTrackingResult({
+        error: error.response?.data?.message || error.message || "Could not track shipment.",
+      });
+    } finally {
+      setIsLoadingTracking(false);
     }
   };
 
@@ -708,24 +895,50 @@ export default function OrdersTable({ data = [] }) {
         }
 
         return (
-          <button
-            type="button"
-            onClick={() => canCreate ? openShipmentSetup(row) : handlePrintShippingLabel(row)}
-            disabled={(!isDelhiveryOrder && !canCreate) || printingLabelOrderId !== null}
-            title={
-              canCreate ? "Review package and create shipment" : isDelhiveryOrder
-                ? "Open the Delhivery shipping label PDF"
-                : "Check order, payment and courier before shipping"
-            }
-            className="inline-flex items-center gap-2 rounded-md bg-[#2A4150] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#203440] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isPrinting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Printer className="h-3.5 w-3.5" />
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Shipment actions"
+              onClick={() => setOpenShipmentActionsOrderId((current) => current === row.id ? null : row.id)}
+              className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {openShipmentActionsOrderId === row.id && (
+              <div className="absolute bottom-full right-0 z-50 mb-2 w-48 rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">
+                <button type="button" onClick={() => { setOpenShipmentActionsOrderId(null); canCreate ? openShipmentSetup(row) : handlePrintShippingLabel(row); }}
+                  disabled={(!isDelhiveryOrder && !canCreate) || printingLabelOrderId !== null}
+                  className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                  {isPrinting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
+                  {isPrinting ? "Generating..." : canCreate ? "Ship & Print" : "Print Shipping Label"}
+                </button>
+                {isDelhiveryOrder && (
+                  <button type="button" onClick={() => handleTrackShipment(row)}
+                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Package className="h-3.5 w-3.5" /> Track shipment
+                  </button>
+                )}
+                {isDelhiveryOrder && row.delhiveryShipment?.status === "manifested" && (
+                  <button type="button" onClick={() => { setOpenShipmentActionsOrderId(null); openShipmentEdit(row); }}
+                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Pencil className="h-3.5 w-3.5" /> Edit shipment
+                  </button>
+                )}
+                {Number(row.total) > 50000 && [row.delhiveryShipment, row.reverseShipment].some(item => item?.status === "manifested") && (
+                  <button type="button" onClick={() => { setOpenShipmentActionsOrderId(null); setEwaybillOrder(row); }}
+                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    <Pencil className="h-3.5 w-3.5" /> Update E-Way Bill
+                  </button>
+                )}
+                {isDelhiveryOrder && row.delhiveryShipment?.status === "manifested" && !row.reverseShipment && (
+                  <button type="button" onClick={() => { setOpenShipmentActionsOrderId(null); openReverseShipment(row); }}
+                    className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-amber-800 hover:bg-amber-50">
+                    <Package className="h-3.5 w-3.5" /> Reverse shipment
+                  </button>
+                )}
+              </div>
             )}
-            {isPrinting ? "Generating..." : canCreate ? "Ship & Print" : "Print Shipping Label"}
-          </button>
+          </div>
         );
       },
     },
@@ -1737,6 +1950,243 @@ export default function OrdersTable({ data = [] }) {
         </div>
       </ConfirmationDialog>
 
+      {trackingOrder && (
+        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/50 p-4">
+          <section className="max-h-[85vh] w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" role="dialog" aria-modal="true">
+            <div className="flex items-start justify-between border-b border-slate-200 p-6">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Delhivery Tracking</h2>
+                <p className="mt-1 text-sm text-slate-500">AWB: {trackingOrder.trackingId}</p>
+              </div>
+              <button type="button" onClick={() => { setTrackingOrder(null); setTrackingResult(null); }}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="max-h-[65vh] overflow-auto p-6">
+              {isLoadingTracking ? (
+                <div className="flex items-center gap-2 py-8 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading tracking details...</div>
+              ) : (
+                (() => {
+                  const shipment = trackingResult?.ShipmentData?.[0]?.Shipment || trackingResult?.[0]?.Shipment || trackingResult?.ShipmentData?.[0];
+                  const status = shipment?.Status?.Status || shipment?.Status || "Unknown";
+                  const scans = Array.isArray(shipment?.Scans) ? shipment.Scans : [];
+                  const scanDetails = scans.map((scan) => scan?.ScanDetail || scan).filter(Boolean);
+                  const statusText = String(status).toLowerCase();
+                  const expectedDate = shipment?.ExpectedDeliveryDate || shipment?.PromisedDeliveryDate;
+                  const statusStyle = statusText.includes("deliver")
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : statusText.includes("cancel") || statusText.includes("not picked")
+                      ? "bg-red-50 text-red-700 border-red-200"
+                      : "bg-blue-50 text-blue-700 border-blue-200";
+                  return shipment ? (
+                    <div className="space-y-5">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <p className="text-xs font-black uppercase tracking-widest text-slate-400">AWB Number</p>
+                            <p className="mt-1 font-mono text-lg font-bold text-slate-900">{shipment.AWB || trackingOrder?.trackingId}</p>
+                          </div>
+                          <span className={`rounded-full border px-3 py-1 text-xs font-bold ${statusStyle}`}>{status}</span>
+                        </div>
+                        {expectedDate && Number.isFinite(Date.parse(expectedDate)) && !["delivered", "cancelled", "canceled"].includes(statusText) && (
+                          <p className="mt-3 text-sm font-semibold text-slate-700">
+                            Expected delivery by {new Date(expectedDate).toLocaleDateString("en-IN", {
+                              day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata",
+                            })}
+                          </p>
+                        )}
+                        <div className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
+                          <div><p className="text-slate-400">Consignee</p><p className="font-semibold text-slate-700">{shipment.Consignee?.Name || "-"}</p></div>
+                          <div><p className="text-slate-400">Destination</p><p className="font-semibold text-slate-700">{shipment.Destination || shipment.Consignee?.City || "-"}</p></div>
+                          <div><p className="text-slate-400">Pickup location</p><p className="font-semibold text-slate-700">{shipment.PickupLocation || shipment.Origin || "-"}</p></div>
+                        </div>
+                      </div>
+                      <div>
+                        <p className="mb-4 text-xs font-black uppercase tracking-widest text-slate-400">Shipment History</p>
+                        {scanDetails.length ? (
+                          <div className="relative ml-2 space-y-5 border-l-2 border-slate-200 pl-6">
+                            {scanDetails.map((scan, index) => (
+                              <div key={`${scan.ScanDateTime || index}-${index}`} className="relative">
+                                <span className={`absolute -left-[34px] top-0 flex h-5 w-5 items-center justify-center rounded-full ${index === 0 ? "bg-[#2A4150] text-white" : "bg-emerald-500 text-white"}`}>
+                                  <Package className="h-3 w-3" />
+                                </span>
+                                <p className="font-bold text-slate-800">{scan.Scan || scan.Status || "Shipment update"}</p>
+                                <p className="mt-0.5 text-xs text-slate-500">{scan.ScannedLocation || scan.Location || ""}</p>
+                                {scan.Instructions && <p className="mt-1 text-xs text-slate-400">{scan.Instructions}</p>}
+                                {scan.ScanDateTime && <p className="mt-1 text-[11px] text-slate-400">{new Date(scan.ScanDateTime).toLocaleString("en-IN")}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-sm text-slate-500">No scan history available yet.</p>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-amber-50 p-4 text-sm text-amber-700">Tracking details were not found for this AWB.</div>
+                  );
+                })()
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {reverseDialogOrder && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-4">
+          <section className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl" role="dialog" aria-modal="true">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Create Reverse Shipment</h2>
+                <p className="mt-1 text-sm text-slate-500">Customer address will be used as pickup and the warehouse as return destination.</p>
+              </div>
+              <button type="button" onClick={() => setReverseDialogOrder(null)} disabled={isCreatingReverseShipment}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-5 w-5" /></button>
+            </div>
+            <form onSubmit={handleCreateReverseShipment} className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium text-slate-700">Return warehouse</span>
+                <select required value={reverseForm.warehouseId}
+                  onChange={(event) => setReverseForm((current) => ({ ...current, warehouseId: event.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm">
+                  <option value="">Select a return warehouse</option>
+                  {reverseWarehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
+                </select>
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-slate-700">Weight (grams)</span>
+                  <input required min="1" step="1" type="number" value={reverseForm.weightGrams}
+                    onChange={(event) => setReverseForm((current) => ({ ...current, weightGrams: event.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-slate-700">Shipping mode</span>
+                  <select value={reverseForm.shippingMode}
+                    onChange={(event) => setReverseForm((current) => ({ ...current, shippingMode: event.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm">
+                    <option value="Surface">Surface</option><option value="Express">Express</option>
+                  </select>
+                </label>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                Delhivery payment mode will be sent as <strong>Pickup</strong>. A new reverse AWB will be generated; the forward AWB will remain unchanged.
+              </div>
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
+                <button type="button" onClick={() => setReverseDialogOrder(null)} disabled={isCreatingReverseShipment}
+                  className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700">Cancel</button>
+                <button type="submit" disabled={isCreatingReverseShipment || reverseWarehouses.length === 0}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#2A4150] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+                  {isCreatingReverseShipment && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {isCreatingReverseShipment ? "Creating..." : "Create Reverse Shipment"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {shipmentEditOrder && (
+        <div className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-950/50 p-4">
+          <section className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl" role="dialog" aria-modal="true">
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Edit Delhivery Shipment</h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  AWB: {shipmentEditOrder.trackingId}
+                </p>
+              </div>
+              <button type="button" onClick={() => setShipmentEditOrder(null)} disabled={isUpdatingShipment}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateShipment} className="space-y-4">
+              <fieldset disabled={shipmentEditForm.cancel || isUpdatingShipment} className="space-y-4 disabled:opacity-50">
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium text-slate-700">Packed weight (grams)</span>
+                <input required min="1" step="1" type="number" value={shipmentEditForm.weightGrams}
+                  onChange={(event) => setShipmentEditForm((current) => ({ ...current, weightGrams: event.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-slate-700">Consignee name</span>
+                  <input value={shipmentEditForm.name}
+                    onChange={(event) => setShipmentEditForm((current) => ({ ...current, name: event.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-slate-700">Phone</span>
+                  <input value={shipmentEditForm.phone}
+                    onChange={(event) => setShipmentEditForm((current) => ({ ...current, phone: event.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+                </label>
+              </div>
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium text-slate-700">Consignee address</span>
+                <input value={shipmentEditForm.address}
+                  onChange={(event) => setShipmentEditForm((current) => ({ ...current, address: event.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+              </label>
+              <div className="grid grid-cols-3 gap-3">
+                {[["shipmentLength", "Length (cm)"], ["shipmentWidth", "Width (cm)"], ["shipmentHeight", "Height (cm)"]].map(([name, label]) => (
+                  <label key={name} className="block space-y-1.5">
+                    <span className="text-sm font-medium text-slate-700">{label}</span>
+                    <input min="0.1" step="0.1" type="number" value={shipmentEditForm[name]}
+                      onChange={(event) => setShipmentEditForm((current) => ({ ...current, [name]: event.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+                  </label>
+                ))}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-slate-700">Payment mode</span>
+                  <select value={shipmentEditForm.paymentMode}
+                    onChange={(event) => setShipmentEditForm((current) => ({ ...current, paymentMode: event.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm">
+                    <option value="Prepaid">Prepaid</option>
+                    <option value="COD">COD</option>
+                  </select>
+                </label>
+                {shipmentEditForm.paymentMode === "COD" && (
+                  <label className="block space-y-1.5">
+                    <span className="text-sm font-medium text-slate-700">COD amount</span>
+                    <input required min="0.01" step="0.01" type="number" value={shipmentEditForm.codAmount}
+                      onChange={(event) => setShipmentEditForm((current) => ({ ...current, codAmount: event.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+                  </label>
+                )}
+              </div>
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium text-slate-700">Product details</span>
+                <textarea rows={2} value={shipmentEditForm.productsDesc}
+                  onChange={(event) => setShipmentEditForm((current) => ({ ...current, productsDesc: event.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm" />
+              </label>
+              </fieldset>
+              <label className="flex items-center gap-2 text-sm font-medium text-red-700">
+                <input type="checkbox" checked={shipmentEditForm.cancel}
+                  onChange={(event) => setShipmentEditForm((current) => ({ ...current, cancel: event.target.checked }))} />
+                Cancel this Delhivery shipment
+              </label>
+              <p className="text-xs text-slate-500">{shipmentEditForm.cancel
+                ? "This cancels the shipment and order. Other edits will not be saved. No refund is issued here."
+                : "Only editable Delhivery fields are sent. The AWB remains unchanged."}</p>
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
+                <button type="button" onClick={() => setShipmentEditOrder(null)} disabled={isUpdatingShipment}
+                  className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700">Cancel</button>
+                <button type="submit" disabled={isUpdatingShipment}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#2A4150] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+                  {isUpdatingShipment && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {isUpdatingShipment ? "Please wait..." : shipmentEditForm.cancel ? "Cancel Shipment & Order" : "Update Shipment"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {ewaybillOrder && <EwaybillDialog order={ewaybillOrder} close={() => setEwaybillOrder(null)} />}
       {shipmentDialogOrder && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4">
           <section
@@ -1920,6 +2370,10 @@ export default function OrdersTable({ data = [] }) {
                   </p>
                 </fieldset>
 
+                {shipmentForm.warehouseId && (
+                  <ShipmentEstimate pincode={destinationPin} warehouseId={shipmentForm.warehouseId}
+                    shippingMode={shipmentForm.shippingMode} />
+                )}
                 {shipmentForm.warehouseId && Number(shipmentForm.weightGrams) > 0 &&
                   !shippingCostEstimate && !shippingCostError && (
                     <p role="status" className="text-sm text-slate-500">

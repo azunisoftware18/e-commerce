@@ -16,6 +16,8 @@ import {
   Globe,
   MailCheckIcon,
   Warehouse,
+  Truck,
+  AlertTriangle,
 } from "lucide-react";
 
 export const MENU_ITEMS = [
@@ -28,6 +30,8 @@ export const MENU_ITEMS = [
   { name: "Coupons", icon: TicketPercent, path: "/dashboard/coupons" },
   { name: "Orders", icon: ShoppingCart, path: "/dashboard/orders" },
   { name: "Warehouses", icon: Warehouse, path: "/dashboard/warehouses" },
+  { name: "Pickup Requests", icon: Truck, path: "/dashboard/pickup-requests" },
+  { name: "NDR Management", icon: AlertTriangle, path: "/dashboard/ndr" },
   { name: "Diet Plans", icon: Salad , path: "/dashboard/diet-plans" },
   { name: "Consultations", icon: ClipboardPlus, path: "/dashboard/consultations" },
   { name: "News Letter", icon: MailCheckIcon, path: "/dashboard/news-letter" },

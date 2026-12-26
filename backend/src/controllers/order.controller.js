@@ -1,4 +1,5 @@
 import { orderWeightGrams } from "../utils/shippingWeight.js";
+import { cancelOrderShipment } from "./delhivery.controller.js";
 import prisma from "../db/db.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../utils/ApiError.js";
@@ -27,8 +28,15 @@ export const getAllOrders = asyncHandler(async (req, res) => {
         shipping: true,
         delhiveryShipment: {
           select: {
-            warehouseId: true, weightGrams: true, shippingMode: true,
+            waybill: true, warehouseId: true, weightGrams: true, shippingMode: true,
             status: true, updatedAt: true, providerResponse: true,
+            lengthCm: true, breadthCm: true, heightCm: true,
+          },
+        },
+        reverseShipment: {
+          select: {
+            waybill: true, status: true, shippingMode: true,
+            weightGrams: true, updatedAt: true,
           },
         },
       },
@@ -472,9 +480,16 @@ export const updateOrder = asyncHandler(async (req, res) => {
   let { status, payment, duedate, cancelReason, trackingId, courierName } =
     req.body;
 
-  const existingOrder = await prisma.order.findUnique({ where: { id } });
+  const existingOrder = await prisma.order.findUnique({
+    where: { id },
+    include: { delhiveryShipment: true },
+  });
   if (!existingOrder) {
     return ApiError.send(res, 404, "Order not found");
+  }
+  if (status === "Cancelled" && req.user?.role === "Admin" &&
+      existingOrder.delhiveryShipment?.status === "manifested") {
+    return cancelOrderShipment(existingOrder, cancelReason, res);
   }
 
   // Convert formatted string (e.g., "June 21, 2025") to a Date object
